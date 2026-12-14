@@ -24,23 +24,18 @@ export const DIM = {
   skiLen: 1.72,
 };
 
+// Colours of the current outfit (see LOOKS). Gear colours are shared by every look.
 const C = {
-  jacket: 0xd9472b,
-  jacketDeep: 0xa8321f,
-  yoke: 0x2a3039,
-  stripe: 0xf1ede4,
-  zip: 0x15181c,
-  pants: 0x202b3b,
-  pantsPatch: 0x161d29,
-  gaiter: 0x59626e,
-  helmet: 0xeef0f2,
-  helmetDark: 0x24282e,
-  strap: 0x1d2025,
-  glove: 0x1b1d21,
-  gloveCuff: 0x2b2f36,
-  boot: 0xf0efea,
-  bootDark: 0x24282f,
-  buckle: 0xaab2bb,
+  jacket: 0, jacketDeep: 0, yoke: 0, stripe: 0, zip: 0, pants: 0, pantsPatch: 0, accent: 0,
+  gaiter: 0x2b2e33,
+  helmet: 0x1c1e22,
+  helmetDark: 0x0f1012,
+  strap: 0x17181b,
+  glove: 0x17191c,
+  gloveCuff: 0x24272c,
+  boot: 0x24272c,
+  bootDark: 0x111316,
+  buckle: 0x9aa2ab,
   skiTop: 0x16181c,
   skiAccent: 0xff7a1a,
   skiWhite: 0xf3f3f0,
@@ -49,8 +44,14 @@ const C = {
   binding: 0x2c3138,
   pole: 0x8f98a2,
   grip: 0x141619,
-  pack: 0x313944,
-  packDark: 0x1f252d,
+};
+
+// Outfits: baggy jacket + wide pants. 'black' is the default.
+export const LOOKS = {
+  black: { label: 'Black', jacket: 0x1e2126, jacketDeep: 0x16181c, yoke: 0x2a2e35, stripe: 0x3a3f47, zip: 0xff6a1a, pants: 0x1a1c20, pantsPatch: 0x121417, accent: 0xff6a1a },
+  red: { label: 'Red', jacket: 0xd9472b, jacketDeep: 0xa8321f, yoke: 0x2a3039, stripe: 0xf1ede4, zip: 0x15181c, pants: 0x202b3b, pantsPatch: 0x161d29, accent: 0xf1ede4 },
+  ice: { label: 'Ice', jacket: 0xe9eef2, jacketDeep: 0xc9d3db, yoke: 0x3fb7c4, stripe: 0x3fb7c4, zip: 0x22262c, pants: 0x2c3a46, pantsPatch: 0x1f2a33, accent: 0x3fb7c4 },
+  olive: { label: 'Olive', jacket: 0x59613f, jacketDeep: 0x464d31, yoke: 0x2f3324, stripe: 0xd9c9a3, zip: 0x1b1d16, pants: 0xb9a57e, pantsPatch: 0x9c8a66, accent: 0xff9a3c },
 };
 
 const _c = new THREE.Color();
@@ -70,6 +71,15 @@ function paint(geo, c) {
     arr[i * 3] = _c.r; arr[i * 3 + 1] = _c.g; arr[i * 3 + 2] = _c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+// How loose each vertex is (0 = tight / rigid, 1 = flaps freely in the wind).
+function flap(geo, fn) {
+  const pos = geo.attributes.position;
+  const arr = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) arr[i] = typeof fn === 'function' ? Math.max(0, fn(pos.getX(i), pos.getY(i), pos.getZ(i))) : fn;
+  geo.setAttribute('flap', new THREE.BufferAttribute(arr, 1));
   return geo;
 }
 
@@ -126,6 +136,7 @@ function merge(parts) {
   const ok = parts.map((g) => {
     const x = g.index ? g : g;
     if (!x.attributes.uv) x.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(x.attributes.position.count * 2), 2));
+    if (!x.attributes.flap) x.setAttribute('flap', new THREE.BufferAttribute(new Float32Array(x.attributes.position.count), 1));
     return x;
   });
   const anyIndexed = ok.some((g) => g.index);
@@ -145,43 +156,38 @@ function withIndex(g) {
 // ---------------- segments ----------------
 
 function pelvisGeo() {
-  const hips = paint(T(lathe([[0.0005, -0.13], [0.11, -0.125], [0.15, -0.08], [0.16, 0.0], [0.15, 0.08], [0.13, 0.13], [0.0005, 0.135]], 14, [0.07]), [0, 0, 0.005], [0, 0, 0], [1.12, 1, 0.86]), (x, y, z, c) => {
-    c.set(y > 0.07 ? C.jacketDeep : C.pants);
-  });
-  // seat / crotch fill so the thighs blend in
-  const seat = paint(T(ball(0.1, 10, 8), [0, -0.09, 0.02], [0, 0, 0], [1.25, 0.8, 1]), C.pants);
+  // baggy pants seat, wide and low
+  const hips = paint(T(lathe([[0.0005, -0.15], [0.12, -0.145], [0.175, -0.09], [0.185, 0.0], [0.175, 0.08], [0.15, 0.13], [0.0005, 0.135]], 16), [0, 0, 0.01], [0, 0, 0], [1.15, 1, 0.92]), C.pants);
+  flap(hips, (x, y) => 0.12 - y * 0.6);
+  const seat = flap(paint(T(ball(0.12, 12, 9), [0, -0.1, 0.025], [0, 0, 0], [1.3, 0.85, 1.05]), C.pants), 0.2);
   return merge([hips, seat]);
 }
 
 function chestGeo() {
-  // jacket body: flattened lathe, a little longer at the back
+  // oversized jacket: wide body, long hem that hangs past the hips, dropped shoulders
   const body = lathe([
-    [0.0005, -0.135], [0.13, -0.13], [0.165, -0.1], [0.162, 0.0], [0.165, 0.1], [0.178, 0.22],
-    [0.186, 0.32], [0.175, 0.39], [0.145, 0.44], [0.095, 0.48], [0.0005, 0.49],
-  ], 16, [-0.08, 0.19, 0.235, 0.34]);
-  T(body, [0, 0, 0.01], [0, 0, 0], [1.14, 1, 0.8]);
+    [0.0005, -0.02], [0.17, -0.25], [0.205, -0.292], [0.218, -0.275], [0.205, -0.14], [0.2, 0.0], [0.205, 0.12], [0.215, 0.24],
+    [0.222, 0.32], [0.205, 0.39], [0.165, 0.445], [0.1, 0.48], [0.0005, 0.49],
+  ], 18, [-0.215, 0.19, 0.235, 0.36]);
+  T(body, [0, 0, 0.015], [0, 0, 0], [1.16, 1, 0.84]);
   paint(body, (x, y, z, c) => {
-    if (y > 0.34) c.set(C.yoke);
+    if (y > 0.36) c.set(C.yoke);
     else if (y > 0.19 && y < 0.235) c.set(C.stripe);
-    else if (y < -0.08) c.set(C.jacketDeep);
+    else if (y < -0.27 && Math.hypot(x / 1.16, z / 0.84) > 0.2) c.set(C.accent);
+    else if (y < -0.215) c.set(C.jacketDeep);
     else c.set(C.jacket);
   });
-  const zip = paint(T(rbox(0.016, 0.5, 0.012, 0.004), [0, 0.2, -0.143], [0.08, 0, 0]), C.zip);
-  const collar = paint(lathe([[0.075, 0.43], [0.09, 0.45], [0.088, 0.53], [0.07, 0.535]], 14), (x, y, z, c) => c.set(y > 0.5 ? C.yoke : C.jacket));
-  T(collar, [0, 0, 0.01], [0, 0, 0], [1, 1, 0.95]);
-  const pocketL = paint(T(rbox(0.11, 0.012, 0.02, 0.005), [-0.1, 0.06, -0.128], [0, 0, -0.35]), C.zip);
-  const pocketR = paint(T(rbox(0.11, 0.012, 0.02, 0.005), [0.1, 0.06, -0.128], [0, 0, 0.35]), C.zip);
-  // small backpack with straps
-  const pack = paint(T(rbox(0.25, 0.34, 0.1, 0.035, 2), [0, 0.2, 0.17], [-0.06, 0, 0]), (x, y, z, c) => c.set(z > 0.205 && y < 0.25 ? C.packDark : C.pack));
-  const lid = paint(T(rbox(0.2, 0.06, 0.06, 0.02), [0, 0.32, 0.21], [-0.06, 0, 0]), C.packDark);
-  const parts = [body, zip, collar, pocketL, pocketR, pack, lid];
-  for (const sx of [-1, 1]) {
-    const strap = paint(T(rbox(0.04, 0.3, 0.012, 0.005), [sx * 0.1, 0.26, -0.135], [0.12, 0, 0]), C.packDark);
-    const over = paint(T(rbox(0.045, 0.012, 0.22, 0.005), [sx * 0.11, 0.425, 0.02], [0, 0, 0]), C.packDark);
-    const buckle = paint(T(rbox(0.035, 0.02, 0.015, 0.004), [sx * 0.1, 0.13, -0.15], [0.12, 0, 0]), C.buckle);
-    parts.push(strap, over, buckle);
-  }
-  return merge(parts);
+  // the hem flaps the most, the chest a little
+  flap(body, (x, y) => (y < 0.05 ? 0.25 + (0.05 - y) * 2.6 : 0.12));
+  const zip = flap(paint(T(rbox(0.018, 0.62, 0.014, 0.005), [0, 0.13, -0.18], [0.04, 0, 0]), C.zip), (x, y) => (y < 0 ? 0.3 - y * 2 : 0.1));
+  const collar = paint(lathe([[0.085, 0.43], [0.1, 0.45], [0.098, 0.54], [0.08, 0.545]], 16), (x, y, z, c) => c.set(y > 0.52 ? C.yoke : C.jacket));
+  T(collar, [0, 0, 0.012], [0, 0, 0], [1, 1, 0.95]);
+  // hood bunched on the back
+  const hood = flap(paint(T(ball(0.13, 12, 9), [0, 0.47, 0.13], [0.4, 0, 0], [1.25, 0.75, 0.8]), (x, y, z, c) => c.set(y > 0.5 ? C.yoke : C.jacketDeep)), 0.45);
+  const pocketL = paint(T(rbox(0.13, 0.014, 0.022, 0.005), [-0.12, 0.02, -0.168], [0, 0, -0.35]), C.zip);
+  const pocketR = paint(T(rbox(0.13, 0.014, 0.022, 0.005), [0.12, 0.02, -0.168], [0, 0, 0.35]), C.zip);
+  const chestPocket = paint(T(rbox(0.09, 0.012, 0.02, 0.005), [0.1, 0.3, -0.17], [0.15, 0, 0.1]), C.zip);
+  return merge([body, zip, collar, hood, pocketL, pocketR, chestPocket]);
 }
 
 // Head segment: origin at the neck base, +y up through the head, -z = face.
@@ -218,18 +224,21 @@ function lensGeo() {
 }
 
 function upperArmGeo() {
-  const a = paint(T(limb(DIM.upperArm, 0.064, 0.051, 12, 0.006, [0.05, 0.13, 0.16]), [0, 0, 0], [0, 0, 0], [1, 1, 1]), (x, y, z, c) => {
-    if (y < 0.05) c.set(C.yoke);
+  const a = paint(limb(DIM.upperArm, 0.082, 0.078, 12, 0.008, [0.06, 0.13, 0.16]), (x, y, z, c) => {
+    if (y < 0.06) c.set(C.yoke);
     else if (y > 0.13 && y < 0.16) c.set(C.stripe);
     else c.set(C.jacket);
   });
+  flap(a, (x, y) => 0.15 + Math.max(0, y) * 0.9);
   return merge([a]);
 }
 
 function foreArmGeo() {
   const len = DIM.foreArm;
-  const a = paint(limb(len - 0.06, 0.051, 0.046, 12), C.jacket);
-  const cuff = paint(lathe([[0.05, len - 0.11], [0.057, len - 0.1], [0.056, len - 0.01], [0.04, len + 0.01]], 12, [len - 0.03]), (x, y, z, c) => c.set(y > len - 0.03 ? C.glove : C.gloveCuff));
+  // wide sleeve that bells out over the glove
+  const a = paint(lathe([[0.0005, -0.06], [0.06, -0.05], [0.078, -0.01], [0.08, len * 0.4], [0.084, len * 0.75], [0.088, len - 0.05], [0.07, len - 0.035], [0.0005, len - 0.03]], 12, [len - 0.08]), (x, y, z, c) => c.set(y > len - 0.08 ? C.accent : C.jacket));
+  flap(a, (x, y) => 0.3 + Math.max(0, y / len) * 0.6);
+  const cuff = paint(lathe([[0.046, len - 0.06], [0.05, len - 0.04], [0.052, len - 0.01], [0.04, len + 0.01]], 12), C.gloveCuff);
   return merge([a, cuff]);
 }
 
@@ -253,26 +262,29 @@ function poleGeo() {
 }
 
 function thighGeo() {
-  return merge([paint(T(limb(DIM.thigh, 0.088, 0.064, 12, 0.012, [DIM.thigh - 0.1]), [0, 0, 0], [0, 0, 0], [1, 1, 1.05]), (x, y, z, c) => {
-    c.set(y > DIM.thigh - 0.1 && z < -0.02 ? C.pantsPatch : C.pants);
-  })]);
+  const t = paint(T(limb(DIM.thigh, 0.115, 0.095, 12, 0.01, [DIM.thigh - 0.12]), [0, 0, 0], [0, 0, 0], [1, 1, 1.05]), (x, y, z, c) => {
+    c.set(y > DIM.thigh - 0.12 && z < -0.03 ? C.pantsPatch : C.pants);
+  });
+  flap(t, (x, y) => 0.2 + Math.max(0, y) * 0.5);
+  // cargo pockets
+  const pockets = [];
+  for (const sx of [-1, 1]) pockets.push(paint(T(rbox(0.03, 0.12, 0.1, 0.01), [sx * 0.105, 0.22, 0.0]), C.pantsPatch));
+  return merge([t, ...pockets]);
 }
 
-// Shin: pants down to a flared hem that covers the boot cuff (the cuff is part of this segment).
+// Shin: wide straight pants that hang over the boot; the boot cuff underneath is part of this segment.
 function shinGeo() {
   const L = DIM.shin;
-  const leg = paint(limb(L * 0.62, 0.064, 0.064, 12), C.pants);
-  const hem = paint(lathe([[0.062, L * 0.5], [0.08, L * 0.62], [0.083, L * 0.7], [0.075, L * 0.72], [0.0005, L * 0.73]], 14, [L * 0.66]), (x, y, z, c) => c.set(y > L * 0.66 ? C.pantsPatch : C.pants));
-  T(hem, [0, 0, 0.005], [0, 0, 0], [1, 1, 1.1]);
-  // boot cuff, from under the hem down to the ankle
-  const cuff = paint(lathe([[0.0005, L * 0.62], [0.07, L * 0.63], [0.073, L * 0.8], [0.078, L + 0.02], [0.0005, L + 0.03]], 14, [L * 0.96]), (x, y, z, c) => c.set(y > L * 0.96 ? C.bootDark : C.boot));
+  const leg = paint(lathe([
+    [0.0005, -0.07], [0.07, -0.06], [0.095, -0.02], [0.098, L * 0.4], [0.104, L * 0.75], [0.112, L * 0.9],
+    [0.114, L * 0.96], [0.1, L * 0.97], [0.0005, L * 0.975],
+  ], 14, [L * 0.88]), (x, y, z, c) => c.set(y > L * 0.88 ? C.pantsPatch : C.pants));
+  T(leg, [0, 0, 0.008], [0, 0, 0], [1, 1, 1.12]);
+  flap(leg, (x, y) => 0.25 + Math.max(0, y / L) ** 1.5 * 0.85);
+  // boot cuff peeking out under the hem
+  const cuff = paint(lathe([[0.0005, L * 0.7], [0.07, L * 0.71], [0.075, L * 0.85], [0.078, L + 0.02], [0.0005, L + 0.03]], 12, [L * 0.96]), (x, y, z, c) => c.set(y > L * 0.96 ? C.bootDark : C.boot));
   T(cuff, [0, 0, 0.01], [0, 0, 0], [1, 1, 1.18]);
-  const parts = [leg, hem, cuff];
-  for (let i = 0; i < 2; i++) {
-    parts.push(paint(T(rbox(0.06, 0.016, 0.02, 0.005), [0, L * 0.76 + i * 0.07, -0.085], [0, 0, 0]), C.buckle));
-    parts.push(paint(T(rbox(0.13, 0.024, 0.012, 0.005), [0, L * 0.76 + i * 0.07, -0.074], [0, 0, 0]), C.bootDark));
-  }
-  return merge(parts);
+  return merge([leg, cuff]);
 }
 
 // Ski with sidecut, tip and tail rocker, and top-sheet graphics. Built along z (tip at -z).
@@ -355,9 +367,37 @@ export const SEGMENTS = [
   'upperL', 'upperR', 'foreL', 'foreR', 'handL', 'handR', 'poleL', 'poleR',
 ];
 
+// Material with wind / flap displacement for loose clothing (attribute 'flap').
+// uniforms.wind is a world-space vector (relative airflow + body lag), gust 0..1 with speed.
+export function createClothMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.0 });
+  const uniforms = { uTime: { value: 0 }, uWind: { value: new THREE.Vector3() }, uGust: { value: 0 } };
+  mat.userData.cloth = uniforms;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute float flap;
+uniform float uTime;
+uniform vec3 uWind;
+uniform float uGust;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+{
+  // segments are unscaled, so the transpose turns world wind into segment space
+  vec3 wl = transpose(mat3(modelMatrix)) * uWind;
+  float ph = uTime * (7.0 + 14.0 * uGust) + position.y * 31.0 + position.x * 19.0 + position.z * 13.0;
+  vec3 flutter = vec3(sin(ph), sin(ph * 1.37 + 1.7), cos(ph * 0.83 + 0.4));
+  float ripple = sin(ph * 2.1 + position.y * 40.0);
+  transformed += flap * (wl * (0.7 + 0.3 * ripple) + flutter * (0.003 + 0.014 * uGust));
+}`);
+  };
+  mat.customProgramCacheKey = () => 'cloth-v1';
+  return mat;
+}
+
 // Build all segment meshes under `parent`. Returns { meshes: {name: Mesh}, lens, materials }.
-export function buildSkierModel(parent) {
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.0 });
+export function buildSkierModel(parent, look = 'black', mat = createClothMaterial()) {
+  Object.assign(C, LOOKS[look] || LOOKS.black);
   const lensMat = new THREE.MeshStandardMaterial({ color: 0xffb347, emissive: 0x3a1600, roughness: 0.08, metalness: 0.85 });
   const geos = {
     pelvis: pelvisGeo(), chest: chestGeo(), head: headGeo(),
