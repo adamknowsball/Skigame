@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createNoise2D, fbm, mulberry32 } from './noise.js';
 import { createSnowMaterial } from './snow.js';
+import { buildTreeGeometry, createTreeMaterial } from './trees.js';
 
 // World convention: downhill is -Z. Heights fall as z gets more negative.
 
@@ -100,40 +100,7 @@ function baseNormal(x, z, out) {
   return out.set(-hx, 2 * e, -hz).normalize();
 }
 
-// ---- Trees ----
-function buildTreeGeometry() {
-  const parts = [];
-  const trunk = new THREE.CylinderGeometry(0.18, 0.28, 2.2, 6);
-  trunk.translate(0, 1.1, 0);
-  paint(trunk, () => [0.27, 0.18, 0.12]);
-  parts.push(trunk);
-  const tiers = [
-    { r: 2.2, h: 3.4, y: 1.4 },
-    { r: 1.7, h: 2.9, y: 3.2 },
-    { r: 1.1, h: 2.4, y: 4.8 },
-  ];
-  for (const t of tiers) {
-    const cone = new THREE.ConeGeometry(t.r, t.h, 8, 1);
-    cone.translate(0, t.y + t.h / 2, 0);
-    paint(cone, (x, y, z) => {
-      const snowy = Math.sin(x * 5.1 + z * 3.7) + Math.sin(z * 6.3 - x * 2.1) + (y - t.y) / t.h;
-      return snowy > 0.9 ? [0.9, 0.94, 0.98] : [0.12, 0.27 + 0.05 * Math.sin(x * 9), 0.18];
-    });
-    parts.push(cone.toNonIndexed());
-  }
-  const g = mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)));
-  g.computeVertexNormals();
-  return g;
-}
-function paint(geo, fn) {
-  const pos = geo.attributes.position;
-  const col = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const c = fn(pos.getX(i), pos.getY(i), pos.getZ(i));
-    col.set(c, i * 3);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-}
+// ---- Trees ---- (geometry in trees.js)
 
 // ---- Kicker mesh ----
 function buildKickerMesh(k, material) {
@@ -192,8 +159,10 @@ export class Terrain {
     // chunks are cut away under the deformable patch (trails.js); kickers are not
     this.material = createSnowMaterial({ hole: true });
     this.kickerMaterial = createSnowMaterial();
-    this.treeGeometry = buildTreeGeometry();
-    this.treeMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+    // near chunks get the detailed spruce, distant ones a light version
+    this.treeGeometry = buildTreeGeometry(quality.tier);
+    this.treeGeometryFar = buildTreeGeometry('far');
+    this.treeMaterial = createTreeMaterial();
     this.chunks = new Map();
     this.kickers = new Map();
     this.queue = [];
@@ -227,6 +196,9 @@ export class Terrain {
     }
     toBuild.sort((a, b) => a.d - b.d);
     for (let i = 0; i < Math.min(maxBuild, toBuild.length); i++) this.buildChunk(toBuild[i].ix, toBuild[i].iz);
+    for (const c of this.chunks.values()) {
+      if (c.trees) c.trees.geometry = Math.max(Math.abs(c.ix - cx), Math.abs(c.iz - cz)) <= 1 ? this.treeGeometry : this.treeGeometryFar;
+    }
 
     // kickers within view range
     const zNear = (cz + 2) * S;
@@ -279,7 +251,7 @@ export class Terrain {
       if (dx < 15 + rand() * 18) continue;
       if (dx > 150 && rand() < 0.5) continue;
       const s = 0.7 + rand() * 0.9;
-      trees.push({ x, z, y: baseHeight(x, z) - 0.3, s, r: rand() * Math.PI * 2 });
+      trees.push({ x, z, y: baseHeight(x, z) - 0.3, s, r: rand() * Math.PI * 2, w: 0.82 + rand() * 0.36, tint: rand() });
     }
     let inst = null;
     if (trees.length) {
@@ -289,19 +261,22 @@ export class Terrain {
       const sc = new THREE.Vector3();
       const p = new THREE.Vector3();
       const yAxis = new THREE.Vector3(0, 1, 0);
+      const tint = new THREE.Color();
       trees.forEach((t, i) => {
         q.setFromAxisAngle(yAxis, t.r);
-        sc.setScalar(t.s);
+        sc.set(t.s * t.w, t.s, t.s * t.w); // some slim, some bushy
         p.set(t.x, t.y, t.z);
         m.compose(p, q, sc);
         inst.setMatrixAt(i, m);
+        const g = 0.86 + t.tint * 0.18;
+        inst.setColorAt(i, tint.setRGB(g, g * (0.98 + t.tint * 0.04), g));
       });
       inst.castShadow = true;
       inst.receiveShadow = true;
       inst.computeBoundingSphere();
       this.group.add(inst);
     }
-    this.chunks.set(this.key(ix, iz), { mesh, trees: inst, treeList: trees });
+    this.chunks.set(this.key(ix, iz), { ix, iz, mesh, trees: inst, treeList: trees });
   }
 
   // Returns the first tree within radius r of (x, z) whose trunk reaches height y, or null.
