@@ -179,6 +179,8 @@ export class Skier {
       const normalForce = G * Math.max(_n.y, 0.2);
       const fr = mu * normalForce * dt;
       if (Math.abs(vf) <= fr) vf = 0; else vf -= Math.sign(vf) * fr;
+      // deep powder resistance (set each frame by the snow trails, 1/s)
+      vf *= Math.exp(-(this.powderDrag || 0) * dt);
 
       this.skid = Math.min(1, Math.abs(vl) / Math.max(Math.hypot(vf, vl), 1));
       v.copy(_f).multiplyScalar(vf).addScaledVector(_l, vl).addScaledVector(_n, vn);
