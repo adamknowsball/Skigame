@@ -1,11 +1,13 @@
 // All player input goes through this one object. Physics only reads `controls`.
 //   steer: -1 (left) .. 1 (right), analog
-//   tuck, brake: booleans
+//   tuck, brake: booleans (in the air: front flip / back flip)
+//   jumpHeld: jump key/button held (in the air: grab)
 //   consumeJump() / consumeRestart() / consumePause(): edge-triggered presses
 export const controls = {
   steer: 0,
   tuck: false,
   brake: false,
+  jumpHeld: false,
   _jump: false,
   _restart: false,
   isTouch: false,
@@ -22,6 +24,7 @@ const keys = new Set();
 let touchSteer = 0;
 let touchTuck = false;
 let touchBrake = false;
+let touchJump = false;
 
 function refresh() {
   let k = 0;
@@ -30,6 +33,7 @@ function refresh() {
   controls.steer = Math.max(-1, Math.min(1, k + touchSteer));
   controls.tuck = keys.has('ArrowUp') || keys.has('KeyW') || touchTuck;
   controls.brake = keys.has('ArrowDown') || keys.has('KeyS') || touchBrake;
+  controls.jumpHeld = keys.has('Space') || touchJump;
 }
 
 export function initControls(canvas) {
@@ -110,7 +114,8 @@ export function initControls(canvas) {
     const el = document.getElementById(id);
     if (el) el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
   };
-  tap('t-jump', () => { controls.pressJump(); haptic(12); });
+  // jump: tap to pop, keep holding in the air to grab
+  hold('t-jump', (v) => { touchJump = v; if (v) { controls.pressJump(); haptic(12); } });
   tap('t-restart', () => controls.pressRestart());
   tap('t-pause', () => controls.pressPause());
 }
