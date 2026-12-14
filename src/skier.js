@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { heightAt, normalAt } from './terrain.js';
-import { runStart, RUN_BY_ID } from './world.js';
+import { summitSpawn } from './world.js';
 import { SkierRig } from './skierrig.js';
 
 // Skier: a simple arcade-realistic physics model on the analytic terrain,
@@ -12,10 +12,12 @@ import { SkierRig } from './skierrig.js';
 //   edge (-1..1, how hard the skier is on the left/right edge)
 //   skid (0..1, how much the skis slide sideways)
 //   crashed (bool)
+//   switch (bool, riding backwards), flip (rad, + = backflip), flipRate, grab (name|null)
+//   compress (m/s of bump impacts since the rig last read it; knee suspension)
 //   skiPoints(outL, outR): world positions under the two skis
 // Events (skier.on(name, fn)):
 //   'jump'   {velocity}
-//   'land'   {impact, airTime, spin, position}
+//   'land'   {impact, airTime, spin, flips, grab, grabTime, switch, switchTakeoff, position}
 //   'crash'  {reason, position}
 //   'respawn'{position}
 
@@ -47,6 +49,12 @@ export class Skier {
     this.crashed = false;
     this.crashTimer = 0;
     this.spin = 0;
+    this.flip = 0;
+    this.flipRate = 0;
+    this.grab = null;
+    this.grabTime = 0;
+    this.switch = false;
+    this.compress = 0;
     this.tuckAmount = 0;
     this.brakeAmount = 0;
     this.roll = 0;
@@ -82,8 +90,17 @@ export class Skier {
     this.onSnow = true;
     this.spin = 0;
     this.roll = 0;
+    this.resetTrick();
+    this.switch = false;
     this.rig.reset();
     this.emit('respawn', { position: this.position.clone() });
+  }
+
+  resetTrick() {
+    this.flip = 0;
+    this.flipRate = 0;
+    this.grab = null;
+    this.grabTime = 0;
   }
 
   // After a crash (or R in free ride): back to where the skier was safely
@@ -102,7 +119,7 @@ export class Skier {
   reset() {
     this.distance = 0;
     this._safe.length = 0;
-    const h = this.home || runStart(RUN_BY_ID.bowl);
+    const h = this.home || summitSpawn();
     this.spawnAt(h.x, h.z, h.yaw, 2);
     this.startX = this.position.x;
     this.startZ = this.position.z;
@@ -212,6 +229,8 @@ export class Skier {
       vf *= Math.exp(-(this.powderDrag || 0) * dt);
 
       this.skid = Math.min(1, Math.abs(vl) / Math.max(Math.hypot(vf, vl), 1));
+      // riding backwards? (after a 180, or turning round slowly)
+      if (Math.abs(vf) > 1.5) this.switch = vf < 0;
       v.copy(_f).multiplyScalar(vf).addScaledVector(_l, vl).addScaledVector(_n, vn);
 
       if (jump) {
@@ -221,14 +240,34 @@ export class Skier {
         this.airborne = true;
         this.airTime = 0;
         this.spin = 0;
+        this.resetTrick();
+        this.switchTakeoff = this.switch;
         this.emit('jump', { velocity: v.clone() });
       }
     } else {
-      // in the air: you can spin
+      // in the air: steer spins, tuck / brake flip forwards / backwards, hold jump to grab
       this.yawRate = -steer * 3.6;
       this.yaw += this.yawRate * dt;
       this.spin += this.yawRate * dt;
       this.skid = 0;
+      const flipIn = this.airborne ? (controls.brake ? 1 : 0) - (controls.tuck && !controls.brake ? 1 : 0) : 0;
+      let flipTarget = flipIn * (this.grab ? 5.2 : 6.3);
+      if (!flipIn && this.airborne && Math.abs(this.flip) > 0.15) {
+        // let go mid-flip and the skier carries on round to the next upright (never backwards)
+        const T = Math.PI * 2;
+        const dir = Math.sign(this.flipRate || this.flip);
+        const next = dir > 0 ? Math.ceil(this.flip / T - 0.12) * T : Math.floor(this.flip / T + 0.12) * T;
+        flipTarget = THREE.MathUtils.clamp((next - this.flip) * 4, -6.3, 6.3);
+      }
+      this.flipRate += (flipTarget - this.flipRate) * (1 - Math.exp(-(flipIn ? 5 : 3.5) * dt));
+      this.flip += this.flipRate * dt;
+      if (controls.jumpHeld && this.airborne && this.airTime > 0.15) {
+        if (!this.grab) {
+          this.grab = Math.abs(this.flipRate) > 2 ? (this.flipRate > 0 ? 'Tail' : 'Japan')
+            : Math.abs(this.yawRate) > 1.5 ? 'Safety' : 'Mute';
+        }
+        this.grabTime += dt;
+      }
     }
 
     this.heading.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -247,6 +286,8 @@ export class Skier {
         if (this.crashed) return;
       }
       if (into < 0) v.addScaledVector(_n, -into);
+      // bumps compress the knees (gravity's share each step is not a bump)
+      if (this.onSnow) this.compress += Math.max(0, -into - G * dt * 1.5);
       this.onSnow = true;
       this.airborne = false;
       this.airTime = 0;
@@ -267,22 +308,29 @@ export class Skier {
   land(impact) {
     const air = this.airTime;
     const spin = this.spin;
+    const grab = this.grab;
+    const grabTime = this.grabTime;
+    // flips must come round to (near) upright
+    const flips = Math.round(this.flip / (Math.PI * 2));
+    const flipLeft = this.flip - flips * Math.PI * 2;
+    this.resetTrick();
+    if (Math.abs(flipLeft) > 0.85) {
+      this.crash('flip');
+      return;
+    }
     // how far the skis point away from the direction of travel
     _tmp.set(this.velocity.x, 0, this.velocity.z);
     const hs = _tmp.length();
     let misalign = 0;
     if (hs > 1) misalign = Math.acos(THREE.MathUtils.clamp(_tmp.dot(this.heading) / hs, -1, 1));
-    // landing switch (backwards) is fine; sideways is not
-    if (misalign > Math.PI * 0.62) {
-      this.yaw += Math.PI;
-      this.heading.multiplyScalar(-1);
-      misalign = Math.PI - misalign;
-    }
+    // landing switch (backwards) is fine, you ride away backwards; sideways is not
+    this.switch = misalign > Math.PI * 0.5;
+    if (this.switch) misalign = Math.PI - misalign;
     if (impact > 17 || (misalign > 1.05 && hs > 7)) {
       this.crash(impact > 17 ? 'impact' : 'sideways');
       return;
     }
-    this.emit('land', { impact, airTime: air, spin, position: this.position.clone() });
+    this.emit('land', { impact, airTime: air, spin, flips, grab, grabTime, switch: this.switch, switchTakeoff: !!this.switchTakeoff, position: this.position.clone() });
   }
 
   crash(reason) {
@@ -304,7 +352,8 @@ export class Skier {
     this.up.copy(this._visUp);
 
     // lean into the turn: centripetal accel = v * yawRate
-    const lateralAcc = this.onSnow ? this.speed * -this.yawRate : 0;
+    // (riding switch the turn's inside is on the other side of the skis)
+    const lateralAcc = this.onSnow ? this.speed * -this.yawRate * (this.switch ? -1 : 1) : 0;
     const targetRoll = THREE.MathUtils.clamp(Math.atan2(lateralAcc, G), -0.95, 0.95);
     this.roll += (targetRoll - this.roll) * (1 - Math.exp(-7 * dt));
     this.edge = this.roll / 0.95;
@@ -320,6 +369,13 @@ export class Skier {
     } else {
       this.root.quaternion.setFromRotationMatrix(_m);
       this.root.position.copy(this.position);
+      if (this.flip !== 0) {
+        // flip about the skier's right axis, pivoting at the hips
+        _tmp.set(0, 0.95, 0).applyQuaternion(this.root.quaternion);
+        this.root.position.add(_tmp);
+        this.root.quaternion.multiply(_q.setFromAxisAngle(_g.set(1, 0, 0), this.flip));
+        this.root.position.sub(_tmp.set(0, 0.95, 0).applyQuaternion(this.root.quaternion));
+      }
     }
 
     this.rig.update(dt, controls);

@@ -90,11 +90,11 @@ export const COURSES = [
 
 // gold, silver, bronze (seconds). From scripts/sim-runs.mjs, see top of file.
 const MEDALS = {
-  'first-tracks': [37, 42, 52],
-  'pine-slalom': [68, 77, 92],
-  'kicker-alley': [90, 100, 120],
-  'canyon-run': [100, 112, 135],
-  'full-send': [160, 178, 205],
+  'first-tracks': [38, 43, 53],
+  'pine-slalom': [64, 72, 88],
+  'kicker-alley': [90, 101, 125],
+  'canyon-run': [94, 106, 130],
+  'full-send': [150, 167, 200],
 };
 for (const c of COURSES) c.medals = MEDALS[c.id];
 

@@ -1,5 +1,5 @@
 import { COURSES, MISS_PENALTY, buildCourse, gateLocal } from './courses.js';
-import { runStart, RUN_BY_ID } from './world.js';
+import { summitSpawn } from './world.js';
 
 // Game mode for timed runs: countdown, gates, tricks, near misses, finish.
 // It does not move the skier; main.js asks it which controls to feed the skier
@@ -9,6 +9,8 @@ import { runStart, RUN_BY_ID } from './world.js';
 //   gate made      100
 //   air            120 per second in the air (jumps over 0.9 s only)
 //   spins          180: 250, 360: 600, 540: 1000, 720: 1500, 900+: 2200
+//   flips          900 each (back or front), grabs 200 + 400 per second held,
+//                  taking off switch 150; names read like "Switch Backflip 540 Japan"
 //   near miss      150 (skim past a tree at speed)
 //   all of it is multiplied by the combo: +0.5 for every 3 clean gates in a row (max x4)
 //   a missed gate (+3 s) or a crash resets the combo
@@ -20,6 +22,26 @@ const SPIN_POINTS = [[900, 2200], [720, 1500], [540, 1000], [360, 600], [180, 25
 
 function loadSave() {
   try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; }
+}
+
+// Points and a name for one landed jump.
+export function scoreTrick({ airTime, spin, flips, grab, grabTime, sw }) {
+  const deg = Math.round(Math.abs(spin) / Math.PI) * 180;
+  let base = 0;
+  const parts = [];
+  if (sw && (deg >= 180 || flips || grab)) { base += 150; parts.push('Switch'); }
+  if (flips) {
+    const n = Math.abs(flips);
+    base += 900 * n * (n > 1 ? 1.3 : 1);
+    parts.push((n === 2 ? 'Double ' : n === 3 ? 'Triple ' : n > 3 ? `${n}x ` : '') + (flips > 0 ? 'Backflip' : 'Frontflip'));
+  }
+  for (const [d, p] of SPIN_POINTS) if (deg >= d) { base += p; parts.push(deg >= 900 ? `${deg}` : `${d}`); break; }
+  if (grab && grabTime > 0.15) { base += Math.round(200 + 400 * Math.min(grabTime, 2)); parts.push(grab); }
+  if (airTime > 0.9) {
+    base += Math.round(airTime * 120);
+    if (!parts.length) parts.push(`${airTime.toFixed(1)}s air`);
+  }
+  return { base: Math.round(base), label: parts.join(' ') };
 }
 
 export const MEDAL_NAMES = ['Gold', 'Silver', 'Bronze'];
@@ -89,7 +111,7 @@ export class Race {
     this.view.clear();
     this.course = null;
     this.mode = 'free';
-    this.skier.home = runStart(RUN_BY_ID.bowl);
+    this.skier.home = summitSpawn();
     this.skier.reset();
     this.emit('free', {});
   }
@@ -98,7 +120,7 @@ export class Race {
     this.view.clear();
     this.course = null;
     this.mode = 'menu';
-    this.skier.home = runStart(RUN_BY_ID.bowl);
+    this.skier.home = summitSpawn();
     this.skier.reset();
     this.emit('menu', {});
   }
@@ -171,16 +193,9 @@ export class Race {
     if (best != null) this.emit('split', { delta: t - best });
   }
 
-  onLand({ airTime, spin }) {
+  onLand({ airTime, spin, flips = 0, grab = null, grabTime = 0, switchTakeoff: sw = false }) {
     if (this.mode !== 'running' && this.mode !== 'free') return;
-    const deg = Math.round(Math.abs(spin) / Math.PI) * 180;
-    let base = 0;
-    let label = '';
-    for (const [d, p] of SPIN_POINTS) if (deg >= d) { base += p; label = `${d}`; break; }
-    if (airTime > 0.9) {
-      base += Math.round(airTime * 120);
-      if (!label) label = `${airTime.toFixed(1)}s air`;
-    }
+    const { base, label } = scoreTrick({ airTime, spin, flips, grab, grabTime, sw });
     if (!base) return;
     if (this.mode === 'free') { this.emit('points', { pts: base, label, combo: 1 }); return; }
     const pts = this.addPoints(base, label);

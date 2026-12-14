@@ -26,7 +26,7 @@ export function buildRockGeometries(tier = 'medium') {
       pos.setXYZ(i, p.x, p.y, p.z);
     }
     // facetted look: unshare vertices so every face has its own normal
-    const ng = g.toNonIndexed();
+    const ng = g.index ? g.toNonIndexed() : g.clone();
     ng.computeVertexNormals();
     const n = ng.attributes.normal;
     const col = new Float32Array(n.count * 3);

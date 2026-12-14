@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { detectQuality, createRenderer, createLights, createSky } from './renderer.js';
-import { Terrain, pathX, heightAt } from './terrain.js';
+import { Terrain, heightAt } from './terrain.js';
+import * as world from './world.js';
+import { runAt, summitSpawn, RUNS, WORLD_EDGE } from './world.js';
+import { createLandmarks } from './landmarks.js';
 import { Skier } from './skier.js';
 import { ChaseCamera } from './camera.js';
 import { controls, initControls, haptic } from './controls.js';
@@ -25,6 +28,7 @@ const backdrop = createBackdrop(scene);
 const adaptive = new AdaptiveQuality({ renderer, scene, lights, quality });
 
 const terrain = new Terrain(scene, quality);
+createLandmarks(scene);
 const skier = new Skier(scene);
 const chase = new ChaseCamera(window.innerWidth / window.innerHeight);
 const hud = new Hud();
@@ -45,16 +49,16 @@ skier.on('land', ({ airTime, spin }) => {
 });
 skier.on('respawn', () => chase.snap());
 skier.on('crash', ({ reason }) => {
-  hud.flash(reason === 'tree' ? 'Tree!' : 'Wipeout!', 1.8);
+  hud.flash(reason === 'tree' ? (terrain.lastHit?.rock ? 'Rock!' : 'Tree!') : 'Wipeout!', 1.8);
   chase.shake = 1;
   haptic([40, 40, 80]);
 });
 
 // Exposed for other systems (snow trails, audio, debugging).
-export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post };
+export const game = { THREE, heightAt, RUNS, world, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post };
 window.game = game;
 
-// Runs: start gate, gates, finish, timer, score. Free ride is the old open mountain.
+// Runs: start gate, gates, finish, timer, score. Free ride is the whole open mountain.
 const courseView = new CourseView(scene);
 const race = new Race({ skier, terrain, view: courseView });
 let playing = false;
@@ -79,7 +83,46 @@ function showMenu() {
   chase.snap();
 }
 game.race = race;
-const freeRide = () => { enterPlay(); race.freeRide(); chase.snap(); };
+const freeRide = () => { enterPlay(); race.freeRide(); chase.snap(); hud.flash('Pick a side and drop in', 2.4); };
+document.body.classList.toggle('freeride', false);
+race.on('free', () => document.body.classList.add('freeride'));
+race.on('start', () => document.body.classList.remove('freeride'));
+race.on('menu', () => document.body.classList.remove('freeride'));
+
+// Free ride: back to the summit (T or the mountain button), run names as you
+// enter them, and a hint at the bottom of the mountain.
+function toSummit() {
+  if (!playing || race.mode !== 'free') return;
+  skier.home = summitSpawn();
+  skier.reset();
+  chase.snap();
+  hud.flash('Summit', 1.4);
+}
+window.addEventListener('keydown', (e) => { if (e.code === 'KeyT' && !e.repeat) toSummit(); });
+document.getElementById('t-summit')?.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); toSummit(); });
+const _where = {};
+let whereT = 0;
+let lastRun = null;
+let baseT = 0;
+let atEdge = false;
+function freeRideTick(dt) {
+  if ((whereT -= dt) > 0) return;
+  whereT = 0.5;
+  const p = skier.position;
+  runAt(p.x, p.z, _where);
+  const run = _where.mask > 0.6 ? _where.run : null;
+  if (run && run !== lastRun) hud.flash(_where.canyon > 0.5 ? `${run.name}: the slot` : run.name, 1.6);
+  if (run || _where.mask < 0.1) lastRun = run;
+  // at the bottom and stopped: suggest going back up
+  const hint = controls.isTouch ? 'Tap ⛰ to go back to the summit' : 'Press T to go back to the summit';
+  if (_where.r > 3350 && skier.speed < 3 && !skier.crashed) {
+    baseT += 0.5;
+    if (baseT === 2) hud.flash(hint, 2.5);
+  } else baseT = 0;
+  const edge = _where.r > WORLD_EDGE - 100;
+  if (edge && !atEdge) hud.flash(`Edge of the map. ${hint}`, 2.5);
+  atEdge = edge;
+}
 const raceUI = new RaceUI(race, {
   onPlay: (i) => { enterPlay(); race.startCourse(i); chase.snap(); },
   onFree: freeRide,
@@ -133,7 +176,8 @@ export function frame(dt) {
   race.update(dt);
   raceUI.update();
   trails.update(dt);
-  terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame);
+  terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame, skier.velocity.x, skier.velocity.z);
+  if (playing && race.mode === 'free') freeRideTick(dt);
   lights.follow(skier.position, skier.velocity);
   snowUniforms.sunDir.value.copy(lights.sun.position).sub(lights.sun.target.position).normalize();
   chase.update(dt, skier);

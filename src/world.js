@@ -186,28 +186,45 @@ function summitCrown(r) {
   return 3 * (1 - smooth(0, SUMMIT_PAD + 12, r));
 }
 
+// per-run scratch for groundHeight
+const NR = RUNS.length;
+const _d = new Float64Array(NR);
+const _W = new Float64Array(NR);
+const _F = new Float64Array(NR);
+const _D = new Float64Array(NR);
+const _C = new Float64Array(NR);
+
 // Snow surface without jump features (terrain meshes are built from this).
 export function groundHeight(x, z) {
   const r = Math.hypot(x, z);
   const th = Math.atan2(z, x);
   const base = SUMMIT.y - drop(r) + rolls(r, th) + summitCrown(r);
   const bumps = 0.8 * fbm(noiseBump, x * 0.035, z * 0.035, 3) * (1 - summitCalm(r) * 0.8);
-  let h = base + mountainHeight(x, z, r, th);
-  // carve every run that reaches here (blended, so overlaps near the summit stay smooth)
-  for (const run of RUNS) {
+  // off-piste lumps fade out towards the runs, so a run is never lined by a sudden drop
+  let near = 1;
+  for (let i = 0; i < NR; i++) {
+    const run = RUNS[i];
+    _d[i] = 1e9;
     if (r > run.rEnd + 200) continue;
     const d = Math.abs(r * wrap(th - runTheta(run, r)));
-    const s = runShape(run, r);
-    if (d > s.W + s.F) continue;
-    const m = 1 - smooth(s.W, s.W + s.F, d);
-    const floor = base - s.depth * smooth(SUMMIT_PAD, SUMMIT_PAD + 80, r);
+    const sh = runShape(run, r);
+    _d[i] = d; _W[i] = sh.W; _F[i] = sh.F; _D[i] = sh.depth; _C[i] = sh.c;
+    near = Math.min(near, smooth(sh.W + sh.F * 0.5, sh.W + sh.F + 110, d));
+  }
+  let h = base + (near > 0 ? mountainHeight(x, z, r, th) * (0.3 + 0.7 * near) : 0.3 * mountainHeight(x, z, r, th));
+  // carve every run that reaches here (blended, so overlaps near the summit stay smooth)
+  for (let i = 0; i < NR; i++) {
+    const d = _d[i], W = _W[i], F = _F[i], depth = _D[i], c = _C[i];
+    if (d > W + F) continue;
+    const m = 1 - smooth(W, W + F, d);
+    const floor = base - depth * smooth(SUMMIT_PAD, SUMMIT_PAD + 80, r);
     // the rim is at least `depth` above the floor, so the gully always has sides
-    const rim = lerp(h, Math.max(h, floor + s.depth * 1.05), smooth(0, 0.25, m));
+    const rim = lerp(h, Math.max(h, floor + depth * 1.05), smooth(0, 0.25, m));
     h = lerp(rim, floor, m);
     // canyon walls: jagged rock steps on the sides, the floor stays smooth
-    if (s.c > 0 && m < 0.98) {
+    if (c > 0 && m < 0.98) {
       const wallness = Math.min(1, (1 - m) * 3) * smooth(0, 0.2, m);
-      h += s.c * wallness * (5 * fbm(noiseWall, x * 0.07, z * 0.07, 3) + 2.5 * fbm(noiseWall, x * 0.25 + 9, z * 0.25, 2));
+      h += c * wallness * (5 * fbm(noiseWall, x * 0.07, z * 0.07, 3) + 2.5 * fbm(noiseWall, x * 0.25 + 9, z * 0.25, 2));
     }
   }
   return h + bumps;
@@ -320,4 +337,9 @@ export function featuresOnRun(runId, r0, r1) {
 export function runStart(run, r = SUMMIT_PAD + 6) {
   const f = runFrame(run, r);
   return { x: f.x, z: f.z, yaw: Math.atan2(-f.tx, -f.tz) };
+}
+
+// Free ride starts on top of the summit, looking down the Big Bowl.
+export function summitSpawn() {
+  return { x: 0, z: 0, yaw: runStart(RUN_BY_ID.bowl).yaw };
 }
