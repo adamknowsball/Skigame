@@ -17,8 +17,12 @@ varying float vAlpha;
 varying float vKind;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  gl_Position = projectionMatrix * mv;
   gl_PointSize = min(aSize * pxScale / max(-mv.z, 0.1), 256.0);
+  // Sprites are flat discs: pull each one towards the camera by its radius so
+  // it never slices through the snow it hangs over (hard straight edges along
+  // berms and groove walls otherwise).
+  mv.xyz += normalize(-mv.xyz) * min(aSize * 0.5, max(-mv.z - 0.3, 0.0));
+  gl_Position = projectionMatrix * mv;
   // tiny sprites flicker; fade them instead of letting them alias
   vAlpha = aAlpha * smoothstep(0.6, 2.5, gl_PointSize);
   vKind = aKind;
@@ -243,7 +247,8 @@ export class PowderSpray {
         // settles into the snow
         P[i * 3 + 1] = g;
         V[i * 3] *= 0.3; V[i * 3 + 1] = 0; V[i * 3 + 2] *= 0.3;
-        if (this.kind[i] < 0.5) this.life[i] = Math.min(this.life[i], 0.15);
+        // grains vanish into the snow; settled cloud thins out quickly
+        this.life[i] = Math.min(this.life[i], this.kind[i] < 0.5 ? 0.15 : 0.6);
       }
       const t = 1 - this.life[i] / this.maxLife[i]; // 0 → 1
       size[i] = this.size0[i] + (this.size1[i] - this.size0[i]) * Math.sqrt(t);
