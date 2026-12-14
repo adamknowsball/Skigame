@@ -1,0 +1,238 @@
+import * as THREE from 'three';
+import { heightAt, normalAt } from './terrain.js';
+import { snowUniforms, snowSettings } from './snow.js';
+
+// Powder spray: CPU-simulated point sprites.
+//  - grains: small, fast, heavy; the sheet of snow thrown off the edges
+//  - puffs:  big, slow, light; the cloud of fine powder that hangs behind
+// Emitted from the skis on turns/skids, in bursts on landings and crashes,
+// and as a light constant plume from the tails at speed.
+
+const VS = /* glsl */ `
+attribute float aSize;
+attribute float aAlpha;
+attribute float aKind;
+uniform float pxScale;
+varying float vAlpha;
+varying float vKind;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = min(aSize * pxScale / max(-mv.z, 0.1), 256.0);
+  // tiny sprites flicker; fade them instead of letting them alias
+  vAlpha = aAlpha * smoothstep(0.6, 2.5, gl_PointSize);
+  vKind = aKind;
+}`;
+
+const FS = /* glsl */ `
+uniform vec3 sunView;
+uniform vec3 litColor;
+uniform vec3 shadeColor;
+varying float vAlpha;
+varying float vKind;
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  c.y = -c.y;
+  float r2 = dot(c, c);
+  if (r2 > 1.0) discard;
+  // shade as a little sphere lit by the sun
+  vec3 n = vec3(c, sqrt(1.0 - r2));
+  float lit = clamp(dot(n, sunView) * 0.6 + 0.55, 0.0, 1.0);
+  vec3 col = mix(shadeColor, litColor, lit);
+  float soft = vKind > 0.5 ? pow(1.0 - r2, 1.6) : smoothstep(1.0, 0.35, r2);
+  gl_FragColor = vec4(col, vAlpha * soft);
+}`;
+
+const SNOW_MAX_TIER = { tier: 'high' };
+const _l = new THREE.Vector3();
+const _r = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _n = new THREE.Vector3();
+const _v = new THREE.Vector3();
+
+export class PowderSpray {
+  constructor(scene, skier, quality) {
+    this.skier = skier;
+    const N = (this.max = snowSettings(SNOW_MAX_TIER).powderMax);
+    this.setQuality(quality);
+    this.pos = new Float32Array(N * 3);
+    this.vel = new Float32Array(N * 3);
+    this.life = new Float32Array(N);    // seconds left
+    this.maxLife = new Float32Array(N);
+    this.size0 = new Float32Array(N);
+    this.size1 = new Float32Array(N);
+    this.alpha0 = new Float32Array(N);
+    this.drag = new Float32Array(N);
+    this.ground = new Float32Array(N * 4); // ground plane: h0, x0, z0 (+ slopes below)
+    this.gp = { h: 0, x: 0, z: 0, sx: 0, sz: 0 };
+    this.slope = new Float32Array(N * 2);
+    this.kind = new Float32Array(N);
+    this.next = 0;
+    this.carry = 0;
+    this.carryPuff = 0;
+
+    const g = new THREE.BufferGeometry();
+    this.aPos = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.aSize = new THREE.BufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage);
+    this.aAlpha = new THREE.BufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage);
+    this.aKind = new THREE.BufferAttribute(this.kind, 1).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('position', this.aPos);
+    g.setAttribute('aSize', this.aSize);
+    g.setAttribute('aAlpha', this.aAlpha);
+    g.setAttribute('aKind', this.aKind);
+    this.mat = new THREE.ShaderMaterial({
+      vertexShader: VS,
+      fragmentShader: FS,
+      uniforms: {
+        pxScale: { value: 800 },
+        sunView: { value: new THREE.Vector3(0, 1, 0) },
+        litColor: { value: new THREE.Color(1.0, 0.99, 0.97) },
+        shadeColor: { value: new THREE.Color(0.68, 0.76, 0.88) },
+      },
+      transparent: true,
+      depthWrite: false,
+    });
+    this.points = new THREE.Points(g, this.mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 2;
+    scene.add(this.points);
+
+    skier.on('land', ({ impact }) => this.burst(Math.min(1, impact / 10)));
+    skier.on('crash', () => this.burst(1.2));
+  }
+
+  // Buffers are sized for the top tier; lower tiers emit fewer particles, so the
+  // amount can follow adaptive quality while playing.
+  setQuality(quality) {
+    const cfg = snowSettings(quality);
+    this.rate = cfg.powderRate;
+  }
+
+  // one particle
+  emit(x, y, z, vx, vy, vz, life, s0, s1, a, drag, kind) {
+    const i = this.next;
+    this.next = (i + 1) % this.max;
+    this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
+    this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
+    this.life[i] = this.maxLife[i] = life;
+    this.size0[i] = s0; this.size1[i] = s1; this.alpha0[i] = a;
+    this.drag[i] = drag;
+    this.kind[i] = kind;
+    // local ground plane near the skier (cheap collision)
+    const gp = this.gp;
+    this.ground[i * 4] = gp.h; this.ground[i * 4 + 1] = gp.x; this.ground[i * 4 + 2] = gp.z;
+    this.slope[i * 2] = gp.sx; this.slope[i * 2 + 1] = gp.sz;
+  }
+
+  setGround(x, z) {
+    normalAt(x, z, _n);
+    const gp = this.gp;
+    gp.h = heightAt(x, z); gp.x = x; gp.z = z;
+    gp.sx = -_n.x / _n.y; gp.sz = -_n.z / _n.y;
+  }
+
+  burst(k) {
+    const s = this.skier;
+    const p = s.position;
+    const v = s.velocity;
+    this.setGround(p.x, p.z);
+    const grains = Math.round((60 + 160 * k) * this.rate);
+    for (let i = 0; i < grains; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (1.5 + Math.random() * 4) * (0.5 + k);
+      this.emit(p.x + Math.cos(a) * 0.3, p.y + 0.05, p.z + Math.sin(a) * 0.3,
+        v.x * 0.45 + Math.cos(a) * sp, 1.5 + Math.random() * 3.5 * (0.4 + k), v.z * 0.45 + Math.sin(a) * sp,
+        0.8 + Math.random() * 0.7, 0.05 + Math.random() * 0.06, 0.1, 0.95, 1.6, 0);
+    }
+    const puffs = Math.round((10 + 30 * k) * this.rate);
+    for (let i = 0; i < puffs; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = Math.random() * 2.5 * (0.5 + k);
+      this.emit(p.x + Math.cos(a) * 0.5, p.y + 0.2, p.z + Math.sin(a) * 0.5,
+        v.x * 0.35 + Math.cos(a) * sp, 0.6 + Math.random() * 1.6, v.z * 0.35 + Math.sin(a) * sp,
+        1.6 + Math.random() * 1.6, 0.5 + Math.random() * 0.5, 2.2 + Math.random() * 1.6 * (0.5 + k), 0.4, 2.4, 1);
+    }
+  }
+
+  update(dt, camera, renderer) {
+    const s = this.skier;
+    const p = s.position;
+    const v = s.velocity;
+    this.setGround(p.x, p.z);
+
+    if (s.onSnow && !s.crashed && s.speed > 1.5) {
+      s.skiPoints(_l, _r);
+      _right.crossVectors(s.heading, s.up).normalize();
+      const vl = v.dot(_right);
+      // snow goes the way the skis slide, i.e. to the outside of the turn
+      const dir = Math.abs(vl) > 0.4 ? Math.sign(vl) : Math.sign(s.yawRate || 1);
+      const edge = Math.abs(s.edge);
+      const spray = s.speed * (1.1 * s.skid + 0.8 * edge * Math.sqrt(edge) + 0.03);
+      this.carry += spray * 26 * this.rate * dt;
+      while (this.carry >= 1) {
+        this.carry -= 1;
+        const src = Math.random() < 0.5 ? _l : _r;
+        const back = 0.2 + Math.random() * 0.7; // along the ski towards the tail
+        const out = (2 + s.speed * (0.18 + 0.25 * s.skid)) * (0.4 + Math.random() * 0.8);
+        _v.copy(v).multiplyScalar(0.55 + Math.random() * 0.2)
+          .addScaledVector(_right, dir * out)
+          .addScaledVector(s.up, 1.2 + Math.random() * (2 + 2.5 * edge));
+        this.emit(src.x - s.heading.x * back, src.y + 0.04, src.z - s.heading.z * back,
+          _v.x + (Math.random() - 0.5), _v.y, _v.z + (Math.random() - 0.5),
+          0.6 + Math.random() * 0.6, 0.06 + Math.random() * 0.09, 0.16, 0.95, 1.4, 0);
+      }
+      // fine powder cloud: a little all the time at speed, a lot in hard turns
+      this.carryPuff += (s.speed * 0.35 + spray * 2.2) * this.rate * dt;
+      while (this.carryPuff >= 1) {
+        this.carryPuff -= 1;
+        const src = Math.random() < 0.5 ? _l : _r;
+        _v.copy(v).multiplyScalar(0.35 + Math.random() * 0.2).addScaledVector(_right, dir * Math.random() * 2.5);
+        this.emit(src.x - s.heading.x * 0.6, src.y + 0.1, src.z - s.heading.z * 0.6,
+          _v.x, 0.4 + Math.random() * 1.2, _v.z,
+          1.4 + Math.random() * 1.4, 0.35 + Math.random() * 0.3, 1.8 + Math.random() * 1.8, 0.5, 2.6, 1);
+      }
+    } else if (s.crashed && p.y - heightAt(p.x, p.z) < 0.5 && s.velocity.lengthSq() > 1) {
+      this.carryPuff += 30 * dt;
+      while (this.carryPuff >= 1) {
+        this.carryPuff -= 1;
+        this.emit(p.x, p.y + 0.2, p.z, v.x * 0.4 + (Math.random() - 0.5) * 2, 0.5 + Math.random() * 2, v.z * 0.4 + (Math.random() - 0.5) * 2,
+          1.5 + Math.random(), 0.5, 2.2, 0.4, 2.4, 1);
+      }
+    }
+
+    // simulate
+    const N = this.max;
+    const P = this.pos, V = this.vel;
+    const size = this.aSize.array, alpha = this.aAlpha.array;
+    for (let i = 0; i < N; i++) {
+      if (this.life[i] <= 0) { alpha[i] = 0; continue; }
+      this.life[i] -= dt;
+      const k = Math.exp(-this.drag[i] * dt);
+      V[i * 3] *= k; V[i * 3 + 2] *= k;
+      V[i * 3 + 1] = V[i * 3 + 1] * k - 9.81 * dt * (this.kind[i] > 0.5 ? 0.12 : 1);
+      P[i * 3] += V[i * 3] * dt;
+      P[i * 3 + 1] += V[i * 3 + 1] * dt;
+      P[i * 3 + 2] += V[i * 3 + 2] * dt;
+      const g = this.ground[i * 4] + this.slope[i * 2] * (P[i * 3] - this.ground[i * 4 + 1]) +
+        this.slope[i * 2 + 1] * (P[i * 3 + 2] - this.ground[i * 4 + 2]);
+      if (P[i * 3 + 1] < g) {
+        // settles into the snow
+        P[i * 3 + 1] = g;
+        V[i * 3] *= 0.3; V[i * 3 + 1] = 0; V[i * 3 + 2] *= 0.3;
+        if (this.kind[i] < 0.5) this.life[i] = Math.min(this.life[i], 0.15);
+      }
+      const t = 1 - this.life[i] / this.maxLife[i]; // 0 → 1
+      size[i] = this.size0[i] + (this.size1[i] - this.size0[i]) * Math.sqrt(t);
+      const fadeIn = Math.min(1, t * 8);
+      alpha[i] = this.alpha0[i] * fadeIn * (1 - t) * (1 - t * 0.3);
+    }
+    this.aPos.needsUpdate = true;
+    this.aSize.needsUpdate = true;
+    this.aAlpha.needsUpdate = true;
+    this.aKind.needsUpdate = true;
+
+    const h = renderer.getDrawingBufferSize(_v).y;
+    this.mat.uniforms.pxScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    this.mat.uniforms.sunView.value.copy(snowUniforms.sunDir.value).transformDirection(camera.matrixWorldInverse);
+  }
+}

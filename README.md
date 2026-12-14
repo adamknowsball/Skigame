@@ -34,7 +34,9 @@ Add `?fps` to the URL to see frame rate, tier and resolution scale; `?quality=lo
 | `src/quality.js` | Quality tiers, device guess, adaptive quality controller, 60 fps frame limiter |
 | `src/controls.js` | The single `controls` object (`steer`, `tuck`, `brake`, `consumeJump()`), keyboard + touch input |
 | `src/terrain.js` | Height function, run path, kickers, chunk streaming, trees, tree collisions |
-| `src/snow.js` | Snow surface material |
+| `src/snow.js` | Snow shading (grain, sparkles, track colour and relief), shared snow uniforms, snow detail per quality tier |
+| `src/trails.js` | Deformable snow: trail map that follows the player, ski/landing/crash stamps, high-detail patch that sinks into the tracks |
+| `src/powder.js` | Powder spray particles on turns, skids, landings and crashes |
 | `src/skier.js` | Skier physics (fixed 120 Hz step), body + leg IK, events |
 | `src/camera.js` | Chase camera |
 | `src/backdrop.js` | Distant mountain ring |
@@ -47,3 +49,13 @@ Add `?fps` to the URL to see frame rate, tier and resolution scale; `?quality=lo
 Events: `skier.on('jump' | 'land' | 'crash' | 'respawn', fn)`; `land` carries `{ impact, airTime, spin, position }`.
 
 World convention: downhill is -Z, Y is up, units are metres.
+
+## Deformable snow
+
+- `trails.js` keeps a render target (`trailMap`) centred a bit behind the skier. Each frame both skis stamp a
+  capsule from their last position: R = groove depth, G = pushed-up berm, B = packed snow (MAX blending).
+  Carving cuts narrow deep lines, skidding a wide shallow swath; landings and crashes leave craters and furrows.
+- Around the skier a dense mesh patch sits exactly on the coarse terrain surface and sinks into the tracks in its
+  vertex shader. The coarse terrain chunks discard their fragments under it, so the edges line up without cracks.
+- Every snow material reads the trail map for groove normals and tint, so tracks stay visible past the patch.
+- Detail per quality tier lives in `snowSettings()` in `snow.js`.

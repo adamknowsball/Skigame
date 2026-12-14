@@ -7,6 +7,9 @@ import { controls, initControls, haptic } from './controls.js';
 import { AdaptiveQuality, FrameLimiter, MODES } from './quality.js';
 import { Hud } from './hud.js';
 import { createBackdrop } from './backdrop.js';
+import { SnowTrails } from './trails.js';
+import { PowderSpray } from './powder.js';
+import { snowUniforms } from './snow.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -22,6 +25,9 @@ const skier = new Skier(scene);
 const chase = new ChaseCamera(window.innerWidth / window.innerHeight);
 const hud = new Hud();
 initControls(canvas);
+const trails = new SnowTrails(renderer, scene, skier, quality);
+const powder = new PowderSpray(scene, skier, quality);
+adaptive.onChange(() => powder.setQuality(quality));
 
 skier.reset();
 terrain.update(skier.position.x, skier.position.z, Infinity);
@@ -42,7 +48,7 @@ skier.on('crash', ({ reason }) => {
 });
 
 // Exposed for other systems (snow trails, audio, debugging).
-export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive };
+export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms };
 window.game = game;
 
 let playing = false;
@@ -95,9 +101,12 @@ timer.connect(document);
 export function frame(dt) {
   if (playing) skier.update(dt, controls, terrain);
   else skier.animate(dt, controls);
+  trails.update(dt);
   terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame);
   lights.follow(skier.position);
+  snowUniforms.sunDir.value.copy(lights.sun.position).sub(lights.sun.target.position).normalize();
   chase.update(dt, skier);
+  powder.update(dt, chase.camera, renderer);
   backdrop.follow(chase.camera);
   hud.update(dt, skier);
   renderer.render(scene, chase.camera);
