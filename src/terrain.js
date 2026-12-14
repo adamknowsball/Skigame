@@ -38,6 +38,15 @@ const KICK_HALF_W = 3.5; // flat top half width
 const KICK_FADE = 1.2;   // side falloff
 const KICK_DROP = 1.0;   // length of the drop behind the lip
 
+// Depths of the kicker lips between z0 (uphill) and z1 (downhill), for courses.
+export function kickerZs(z0, z1) {
+  const out = [];
+  const kMin = Math.max(0, Math.ceil((KICK_FIRST - z0) / KICK_SPACING));
+  const kMax = Math.floor((KICK_FIRST - z1) / KICK_SPACING);
+  for (let k = kMin; k <= kMax; k++) out.push(KICK_FIRST - k * KICK_SPACING);
+  return out;
+}
+
 const kickCache = new Map();
 function kicker(k) {
   let kk = kickCache.get(k);
