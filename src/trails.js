@@ -39,10 +39,17 @@ varying vec4 vParams;
 void main() {
   vec2 a = vSeg.xy, b = vSeg.zw;
   vec2 ab = b - a;
-  float t = clamp(dot(vP - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  float len = length(ab);
+  float tu = dot(vP - a, ab) / max(dot(ab, ab), 1e-6);
+  float t = clamp(tu, 0.0, 1.0);
   float x = length(vP - a - ab * t) / vParams.x; // 1 = groove wall
   float depth = vParams.y * (1.0 - smoothstep(0.45, 1.0, x));
   float berm = vParams.z * smoothstep(0.75, 1.15, x) * (1.0 - smoothstep(1.25, 2.3, x));
+  // Berms only along the sides of a moving segment: the round end caps would
+  // otherwise pile snow into the next segment's groove every frame (a ladder
+  // of ridges). Single-point stamps (landings) keep their round rim.
+  float over = max(-tu, tu - 1.0) * len;
+  berm *= mix(1.0, 1.0 - smoothstep(0.0, vParams.x * 0.6, over), smoothstep(0.01, 0.06, len));
   float packed = vParams.w * (1.0 - smoothstep(0.85, 1.1, x));
   if (depth + berm + packed <= 0.0) discard;
   gl_FragColor = vec4(depth, berm, packed, 1.0);
@@ -231,11 +238,13 @@ export class SnowTrails {
     const s = this.skier;
     s.skiPoints(_l, _r);
     const k = Math.min(1, impact / 12);
-    const w = 0.22 + 0.35 * k;
+    const w = 0.3 + 0.45 * k;
     // both skis punch into the powder, plus a body-wide crater on big hits
     this.stamp(_l.x, _l.z, _l.x - s.heading.x * 0.5, _l.z - s.heading.z * 0.5, w * 0.6, 1, 1, 0.6);
     this.stamp(_r.x, _r.z, _r.x - s.heading.x * 0.5, _r.z - s.heading.z * 0.5, w * 0.6, 1, 1, 0.6);
-    if (k > 0.45) this.stamp(s.position.x, s.position.z, s.position.x, s.position.z, w * 1.4, 0.55 * k, 1, 0.4);
+    // landing compresses a crater around the skis; big hits leave a body-sized hole
+    this.stamp(s.position.x, s.position.z, s.position.x - s.heading.x * 0.6, s.position.z - s.heading.z * 0.6, w * 1.2, 0.5 + 0.4 * k, 1, 0.5);
+    if (k > 0.45) this.stamp(s.position.x, s.position.z, s.position.x, s.position.z, w * 1.8, 0.7 * k, 1, 0.4);
     this.lift();
   }
 
@@ -245,12 +254,13 @@ export class SnowTrails {
     this.recenter(p.x, p.z, s.velocity.x, s.velocity.z);
 
     let groove = 0;
+    s.powderDrag = 0;
     if (s.crashed) {
       // tumbling body ploughs a wide, messy furrow while it touches the snow
       this.lift();
       if (p.y - baseHeight(p.x, p.z) < 0.6 && s.velocity.lengthSq() > 0.5) {
         const last = this._crashPt;
-        if (last) this.stamp(last.x, last.y, p.x, p.z, 0.42, 0.6, 1, 0.5);
+        if (last) this.stamp(last.x, last.y, p.x, p.z, 0.55, 0.85, 1, 0.5);
         (this._crashPt ||= new THREE.Vector2()).set(p.x, p.z);
       } else this._crashPt = null;
     } else {
@@ -259,21 +269,36 @@ export class SnowTrails {
         s.skiPoints(_l, _r);
         const edge = Math.abs(s.edge);
         const skid = s.skid;
-        // carving cuts deep narrow lines, skidding smears a wide shallow swath
-        const halfW = 0.05 + skid * 0.55;
-        groove = (0.55 + 0.45 * edge) * (1 - 0.55 * skid);
-        const berm = 0.6 + 0.4 * edge + 0.3 * skid;
-        const packed = 0.6 + 0.4 * skid;
-        const wl = 1, wr = 1;
+        // Deep powder: each ski cuts its own slot (narrow when carving, a wide
+        // smear when skidding) and the boots and shins plough one shared trench
+        // between them, throwing the snow up into berms at the sides.
+        // (smoothed: per-frame jumps leave visible steps along the walls)
+        const sm = this.smooth ||= { halfW: 0.1, groove: 0.7, berm: 0.75, packed: 0.6 };
+        const kS = 1 - Math.exp(-10 * dt);
+        sm.halfW += (0.1 + skid * 0.55 - sm.halfW) * kS;
+        sm.groove += ((0.7 + 0.3 * edge) * (1 - 0.45 * skid) - sm.groove) * kS;
+        sm.berm += (0.75 + 0.25 * edge + 0.3 * skid - sm.berm) * kS;
+        sm.packed += (0.6 + 0.4 * skid - sm.packed) * kS;
+        const { halfW, berm, packed } = sm;
+        groove = sm.groove;
+        // slower = sinks deeper (no speed to plane on top of the powder)
+        const sinkK = 1 - 0.35 * Math.min(1, s.speed / 25);
         if (this.prevL) {
-          this.stamp(this.prevL.x, this.prevL.z, _l.x, _l.z, halfW, groove * wl, berm * wl, packed);
-          this.stamp(this.prevR.x, this.prevR.z, _r.x, _r.z, halfW, groove * wr, berm * wr, packed);
+          this.stamp(this.prevL.x, this.prevL.z, _l.x, _l.z, halfW, groove, berm, packed);
+          this.stamp(this.prevR.x, this.prevR.z, _r.x, _r.z, halfW, groove, berm, packed);
+          const ax = (this.prevL.x + this.prevR.x) / 2, az = (this.prevL.z + this.prevR.z) / 2;
+          const bx = (_l.x + _r.x) / 2, bz = (_l.z + _r.z) / 2;
+          const span = Math.hypot(_l.x - _r.x, _l.z - _r.z);
+          this.stamp(ax, az, bx, bz, span * 0.5 + 0.16 + (halfW - 0.1) * 0.7, 0.62 * sinkK * (1 - 0.3 * (halfW - 0.1) / 0.55), 1, packed * 0.7);
         } else {
           this.prevL = new THREE.Vector3();
           this.prevR = new THREE.Vector3();
         }
         this.prevL.copy(_l);
         this.prevR.copy(_r);
+        groove *= sinkK;
+        // ploughing costs speed, more so when the skis are sideways
+        s.powderDrag = 0.045 + 0.3 * skid;
       } else if (s.airborne) {
         this.lift();
       }
@@ -295,7 +320,7 @@ export class SnowTrails {
     }
 
     // skis ride down in their own grooves instead of floating on top
-    const targetSink = groove * snowUniforms.trailDepth.value * 0.75;
+    const targetSink = Math.min(0.3, groove * snowUniforms.trailDepth.value * 0.8);
     this.sink += (targetSink - this.sink) * (1 - Math.exp(-12 * dt));
     s.root.position.y -= this.sink;
 
