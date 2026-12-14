@@ -1,15 +1,7 @@
 import * as THREE from 'three';
 
-// Every quality knob lives here so it can be scaled in one place.
-export function detectQuality() {
-  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900);
-  return mobile
-    ? { pixelRatio: Math.min(window.devicePixelRatio, 1.5), shadows: true, shadowMapSize: 1024, antialias: false,
-        chunkSegments: 32, chunksSide: 2, chunksAhead: 4, fogFar: 380 }
-    : { pixelRatio: Math.min(window.devicePixelRatio, 2), shadows: true, shadowMapSize: 2048, antialias: true,
-        chunkSegments: 48, chunksSide: 3, chunksAhead: 5, fogFar: 480 };
-}
+// Every quality knob lives in quality.js (tiers, device guess, adaptive controller).
+export { detectQuality } from './quality.js';
 
 export function createRenderer(canvas, quality) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality.antialias, powerPreference: 'high-performance' });

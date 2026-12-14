@@ -20,8 +20,20 @@
     <h1>Powder Line</h1>
     <p class="pc">A / D or ← / → to carve · W tuck · S brake · Space jump · R restart</p>
     <p class="touch">Drag left / right to carve · buttons to tuck, brake and jump</p>
+    <p class="touch portrait-hint">Turn your phone sideways for the best view</p>
     <button id="go">Drop in</button>
+    <button id="gfx" class="small">Graphics: Auto</button>
   </div>
+  <div id="paused" class="hidden">
+    <h2>Paused</h2>
+    <button id="resume">Resume</button>
+  </div>
+  <div id="corner">
+    <button id="t-restart" title="Restart (R)" aria-label="Restart">&#x21BA;</button>
+    <button id="t-pause" title="Pause (Esc)" aria-label="Pause">&#x275A;&#x275A;</button>
+  </div>
+  <div id="fps" class="hidden"></div>
+  <div id="t-stick"><i></i></div>
   <div id="touch-ui">
     <button id="t-brake">Brake</button>
     <button id="t-tuck">Tuck</button>
