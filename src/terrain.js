@@ -150,7 +150,7 @@ export class Terrain {
     this.group.remove(c.mesh);
     c.mesh.geometry.dispose();
     if (c.trees) { this.group.remove(c.trees); c.trees.dispose(); }
-    for (const r of c.rocks) { this.group.remove(r); r.dispose(); }
+    for (const r of c.rocks) { this.group.remove(r); r.geometry.dispose(); }
     for (const f of c.features) { this.group.remove(f); f.geometry.dispose(); }
     this.chunks.delete(k);
   }
@@ -219,34 +219,49 @@ export class Terrain {
       this.group.add(inst);
     }
 
-    // rocks: one instanced mesh per shape variant
+    // rocks: all of a chunk's rocks merged into one mesh (one draw call)
     const rockMeshes = [];
-    const byVariant = new Map();
-    for (const r of rocks) {
-      let a = byVariant.get(r.v);
-      if (!a) byVariant.set(r.v, (a = []));
-      a.push(r);
-    }
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const e = new THREE.Euler();
-    const sc = new THREE.Vector3();
-    const p = new THREE.Vector3();
-    for (const [v, list] of byVariant) {
-      const im = new THREE.InstancedMesh(this.rockGeometries[v], this.rockMaterial, list.length);
-      list.forEach((r, i) => {
+    if (rocks.length) {
+      const m = new THREE.Matrix4();
+      const nm = new THREE.Matrix3();
+      const q = new THREE.Quaternion();
+      const e = new THREE.Euler();
+      const sc = new THREE.Vector3();
+      const p = new THREE.Vector3();
+      const v = new THREE.Vector3();
+      let count = 0;
+      for (const r of rocks) count += this.rockGeometries[r.v].attributes.position.count;
+      const P = new Float32Array(count * 3);
+      const N = new Float32Array(count * 3);
+      const C = new Float32Array(count * 3);
+      let o = 0;
+      for (const r of rocks) {
         e.set(r.tilt, r.rot, r.tilt * 0.6);
         q.setFromEuler(e);
         sc.set(r.s * r.sx, r.s * r.sy, r.s * r.sz);
         p.set(r.x, r.y, r.z);
         m.compose(p, q, sc);
-        im.setMatrixAt(i, m);
-      });
-      im.castShadow = true;
-      im.receiveShadow = true;
-      im.computeBoundingSphere();
-      this.group.add(im);
-      rockMeshes.push(im);
+        nm.getNormalMatrix(m);
+        const g = this.rockGeometries[r.v];
+        const gp = g.attributes.position, gn = g.attributes.normal, gc = g.attributes.color;
+        for (let i = 0; i < gp.count; i++, o++) {
+          v.fromBufferAttribute(gp, i).applyMatrix4(m);
+          P[o * 3] = v.x; P[o * 3 + 1] = v.y; P[o * 3 + 2] = v.z;
+          v.fromBufferAttribute(gn, i).applyMatrix3(nm).normalize();
+          N[o * 3] = v.x; N[o * 3 + 1] = v.y; N[o * 3 + 2] = v.z;
+          C[o * 3] = gc.getX(i); C[o * 3 + 1] = gc.getY(i); C[o * 3 + 2] = gc.getZ(i);
+        }
+      }
+      const rg = new THREE.BufferGeometry();
+      rg.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      rg.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      rg.setAttribute('color', new THREE.BufferAttribute(C, 3));
+      rg.computeBoundingSphere();
+      const rm = new THREE.Mesh(rg, this.rockMaterial);
+      rm.castShadow = true;
+      rm.receiveShadow = true;
+      this.group.add(rm);
+      rockMeshes.push(rm);
     }
 
     // jump features anchored in this chunk
