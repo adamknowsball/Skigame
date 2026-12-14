@@ -334,12 +334,13 @@ export class SnowTrails {
     if (!v) {
       const x = i * this.step;
       const z = j * this.step;
-      // must match Terrain.buildChunk: baseHeight + baseNormal (e = 1)
+      // must match Terrain.buildChunk: baseHeight + central differences over one grid step
+      const e = this.step;
       const h = baseHeight(x, z);
-      const hx = baseHeight(x + 1, z) - baseHeight(x - 1, z);
-      const hz = baseHeight(x, z + 1) - baseHeight(x, z - 1);
-      const l = Math.hypot(hx, 2, hz);
-      v = [-hx / l, 2 / l, -hz / l, h];
+      const hx = baseHeight(x + e, z) - baseHeight(x - e, z);
+      const hz = baseHeight(x, z + e) - baseHeight(x, z - e);
+      const l = Math.hypot(hx, 2 * e, hz);
+      v = [-hx / l, 2 * e / l, -hz / l, h];
       if (this.coarseCache.size > 40000) this.coarseCache.clear();
       this.coarseCache.set(key, v);
     }

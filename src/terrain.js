@@ -25,12 +25,6 @@ export function normalAt(x, z, out = new THREE.Vector3()) {
   const hz = heightAt(x, z + EPS) - heightAt(x, z - EPS);
   return out.set(-hx, 2 * EPS, -hz).normalize();
 }
-function baseNormal(x, z, out) {
-  const e = 1;
-  const hx = baseHeight(x + e, z) - baseHeight(x - e, z);
-  const hz = baseHeight(x, z + e) - baseHeight(x, z - e);
-  return out.set(-hx, 2 * e, -hz).normalize();
-}
 
 // ---- Trees ---- (geometry in trees.js)
 
@@ -170,13 +164,26 @@ export class Terrain {
     const oz = (iz + 0.5) * S;
     const pos = geo.attributes.position;
     const nor = geo.attributes.normal;
-    const n = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i) + ox;
-      const z = pos.getZ(i) + oz;
-      pos.setXYZ(i, x, baseHeight(x, z), z);
-      baseNormal(x, z, n);
-      nor.setXYZ(i, n.x, n.y, n.z);
+    // heights on the grid plus a one-cell border; normals from central differences
+    // over one grid step (trails.js builds its patch the same way, so they match)
+    const step = S / seg;
+    const N = seg + 3;
+    const hg = new Float32Array(N * N);
+    const x0 = ix * S - step;
+    const z0 = iz * S - step;
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) hg[j * N + i] = baseHeight(x0 + i * step, z0 + j * step);
+    }
+    for (let k = 0; k < pos.count; k++) {
+      const x = pos.getX(k) + ox;
+      const z = pos.getZ(k) + oz;
+      const i = Math.round((x - x0) / step);
+      const j = Math.round((z - z0) / step);
+      const hx = hg[j * N + i + 1] - hg[j * N + i - 1];
+      const hz = hg[(j + 1) * N + i] - hg[(j - 1) * N + i];
+      const l = Math.hypot(hx, 2 * step, hz);
+      pos.setXYZ(k, x, hg[j * N + i], z);
+      nor.setXYZ(k, -hx / l, 2 * step / l, -hz / l);
     }
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
