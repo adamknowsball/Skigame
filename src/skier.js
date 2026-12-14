@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { heightAt, normalAt, pathX, pathSlope } from './terrain.js';
+import { SkierRig } from './skierrig.js';
 
 // Skier: a simple arcade-realistic physics model on the analytic terrain,
-// plus a procedural low-poly body with 2-bone leg IK.
+// plus a detailed procedural body animated by skierrig.js (IK pose + crash ragdoll).
 //
 // Public state for other systems (snow trails, audio, camera, HUD):
 //   position, velocity, heading (unit, on the snow plane), up (unit)
@@ -54,12 +55,9 @@ export class Skier {
     this._acc = 0;
     this._listeners = {};
     this._visUp = new THREE.Vector3(0, 1, 0);
-    this._tumble = new THREE.Euler();
 
     this.root = new THREE.Group();
-    this.body = new THREE.Group();
-    this.root.add(this.body);
-    buildBody(this);
+    this.rig = new SkierRig(this);
     scene.add(this.root);
   }
 
@@ -81,7 +79,7 @@ export class Skier {
     this.onSnow = true;
     this.spin = 0;
     this.roll = 0;
-    this._tumble.set(0, 0, 0);
+    this.rig.reset();
     this.emit('respawn', { position: this.position.clone() });
   }
 
@@ -117,6 +115,12 @@ export class Skier {
     const p = this.position;
     const v = this.velocity;
 
+    if (this.crashed && this.rig.ragdoll) {
+      // the ragdoll owns the body; follow it
+      this.crashTimer -= dt;
+      if (this.crashTimer <= 0) this.spawn(p.z, 4);
+      return;
+    }
     if (this.crashed) {
       this.crashTimer -= dt;
       v.y -= G * dt;
@@ -255,10 +259,11 @@ export class Skier {
   crash(reason) {
     if (this.crashed) return;
     this.crashed = true;
-    this.crashTimer = 2.2;
+    this.crashTimer = 2.8;
     this.onSnow = false;
     this.airborne = false;
     this.velocity.multiplyScalar(reason === 'tree' ? -0.15 : 0.6);
+    this.rig.startRagdoll(reason);
     this.emit('crash', { reason, position: this.position.clone() });
   }
 
@@ -279,121 +284,19 @@ export class Skier {
     _f.copy(this.heading).addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
     _x.crossVectors(_f, this.up).normalize();
     _m.makeBasis(_x, this.up, _f.negate());
-    this.root.quaternion.setFromRotationMatrix(_m);
-    this.root.position.copy(this.position);
-
-    const b = this.body;
-    if (this.crashed) {
-      this._tumble.x += dt * 6;
-      this._tumble.z += dt * 3.5;
-      b.rotation.copy(this._tumble);
-      b.position.y = 0.3;
+    if (this.rig.ragdoll) {
+      // ragdoll segments are placed in world space
+      this.root.position.set(0, 0, 0);
+      this.root.quaternion.identity();
     } else {
-      this._tumble.set(0, 0, 0);
-      b.rotation.set(0, 0, -this.roll);
-      b.position.y = 0;
+      this.root.quaternion.setFromRotationMatrix(_m);
+      this.root.position.copy(this.position);
     }
-    const crouch = Math.min(1, this.tuckAmount + (this.airborne ? 0.35 : 0) + Math.abs(this.roll) * 0.4);
-    poseBody(this, crouch, this.brakeAmount);
-  }
-}
 
-// ---------- body ----------
-const SHIN = 0.47;
-const THIGH = 0.47;
-
-function buildBody(s) {
-  const jacket = new THREE.MeshStandardMaterial({ color: 0xd8432f, roughness: 0.7 });
-  const pants = new THREE.MeshStandardMaterial({ color: 0x23324a, roughness: 0.8 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.5 });
-  const skiMat = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.35 });
-  const helmet = new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.35 });
-  const goggle = new THREE.MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.1, metalness: 0.6 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xe0b394, roughness: 0.8 });
-  const pole = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.3, metalness: 0.7 });
-
-  const mk = (geo, mat, parent = s.body) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.castShadow = true;
-    parent.add(m);
-    return m;
-  };
-
-  s.parts = { legs: [] };
-  for (const side of [-1, 1]) {
-    const ski = mk(new THREE.BoxGeometry(0.09, 0.025, 1.65), skiMat);
-    ski.position.set(side * 0.13, 0.013, 0.05);
-    const tip = mk(new THREE.BoxGeometry(0.09, 0.025, 0.18), skiMat);
-    tip.position.set(side * 0.13, 0.05, -0.83);
-    tip.rotation.x = 0.45;
-    const boot = mk(new THREE.BoxGeometry(0.13, 0.2, 0.3), dark);
-    boot.position.set(side * 0.13, 0.12, 0.02);
-    const shin = mk(new THREE.CapsuleGeometry(0.07, SHIN - 0.1, 4, 8), pants);
-    const thigh = mk(new THREE.CapsuleGeometry(0.085, THIGH - 0.12, 4, 8), pants);
-    s.parts.legs.push({ side, shin, thigh });
-  }
-  const torso = new THREE.Group();
-  s.body.add(torso);
-  s.parts.torso = torso;
-  const chest = mk(new THREE.CapsuleGeometry(0.17, 0.34, 4, 10), jacket, torso);
-  chest.position.y = 0.3;
-  chest.scale.set(1, 1, 0.8);
-  const head = new THREE.Group();
-  head.position.y = 0.72;
-  torso.add(head);
-  mk(new THREE.SphereGeometry(0.11, 12, 10), skin, head);
-  const hel = mk(new THREE.SphereGeometry(0.13, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), helmet, head);
-  hel.position.y = 0.02;
-  const gog = mk(new THREE.BoxGeometry(0.2, 0.06, 0.06), goggle, head);
-  gog.position.set(0, 0.0, -0.1);
-  s.parts.arms = [];
-  for (const side of [-1, 1]) {
-    const arm = mk(new THREE.CapsuleGeometry(0.06, 0.42, 4, 8), jacket, torso);
-    const p = mk(new THREE.CylinderGeometry(0.012, 0.012, 1.15, 5), pole, torso);
-    s.parts.arms.push({ side, arm, pole: p });
-  }
-}
-
-const _a = new THREE.Vector3();
-const _b = new THREE.Vector3();
-const _k = new THREE.Vector3();
-const _yUp = new THREE.Vector3(0, 1, 0);
-
-function placeLimb(mesh, a, b) {
-  mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  _tmp.copy(b).sub(a).normalize();
-  mesh.quaternion.setFromUnitVectors(_yUp, _tmp);
-}
-
-function poseBody(s, crouch, brake) {
-  const hipY = 0.98 - 0.36 * crouch;
-  const hipZ = 0.08 + 0.1 * crouch;
-  for (const leg of s.parts.legs) {
-    const stance = 0.13 + brake * 0.08;
-    _a.set(leg.side * stance, 0.2, 0.02); // ankle
-    _b.set(leg.side * 0.11, hipY, hipZ); // hip
-    // 2-bone IK, knee bends forward (-z)
-    const d = Math.min(_a.distanceTo(_b), SHIN + THIGH - 0.001);
-    const along = (SHIN * SHIN - THIGH * THIGH + d * d) / (2 * d);
-    const off = Math.sqrt(Math.max(0, SHIN * SHIN - along * along));
-    _tmp.copy(_b).sub(_a).normalize();
-    _k.copy(_a).addScaledVector(_tmp, along);
-    // perpendicular in the y/z plane pointing forward
-    _x.set(0, -_tmp.z, _tmp.y);
-    if (_x.z > 0) _x.negate();
-    _k.addScaledVector(_x.normalize(), off);
-    placeLimb(leg.shin, _a, _k);
-    placeLimb(leg.thigh, _k, _b);
-  }
-  const t = s.parts.torso;
-  t.position.set(0, hipY, hipZ);
-  t.rotation.set(-(0.25 + 0.75 * crouch), 0, 0);
-  for (const arm of s.parts.arms) {
-    _a.set(arm.side * 0.22, 0.52, 0); // shoulder (torso space)
-    _b.set(arm.side * 0.3, 0.2 + 0.1 * crouch, -0.3 - 0.1 * crouch); // hand
-    placeLimb(arm.arm, _a, _b);
-    // pole from hand, angled back and down
-    _k.set(arm.side * 0.34, -0.85 + 0.4 * crouch, 0.25 + 0.3 * crouch);
-    placeLimb(arm.pole, _b, _k);
+    this.rig.update(dt, controls);
+    if (this.rig.ragdoll) {
+      // camera, trails and respawn follow the tumbling body
+      this.rig.ragdollCentre(this.position, this.velocity);
+    }
   }
 }
