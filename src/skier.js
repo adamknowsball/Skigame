@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { heightAt, normalAt, pathX, pathSlope } from './terrain.js';
+import { heightAt, normalAt } from './terrain.js';
+import { summitSpawn } from './world.js';
 import { SkierRig } from './skierrig.js';
 
 // Skier: a simple arcade-realistic physics model on the analytic terrain,
@@ -59,7 +60,10 @@ export class Skier {
     this.roll = 0;
     this.yawRate = 0;
     this.distance = 0;
+    this.startX = 0;
     this.startZ = 0;
+    this._safe = []; // recent safe spots for respawning
+    this._safeT = 0;
     this._acc = 0;
     this._listeners = {};
     this._visUp = new THREE.Vector3(0, 1, 0);
@@ -73,11 +77,10 @@ export class Skier {
   off(name, fn) { const a = this._listeners[name]; if (a) this._listeners[name] = a.filter((f) => f !== fn); }
   emit(name, data) { for (const fn of this._listeners[name] || []) fn(data); }
 
-  // Put the skier on the run at depth z, facing downhill.
-  spawn(z, speed = 4) {
-    const x = pathX(z);
+  // Put the skier at (x, z) facing yaw (heading = (-sin yaw, 0, -cos yaw)).
+  spawnAt(x, z, yaw, speed = 4) {
     this.position.set(x, heightAt(x, z), z);
-    this.yaw = Math.atan2(pathSlope(z), 1);
+    this.yaw = yaw;
     this.heading.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.velocity.copy(this.heading).multiplyScalar(speed);
     this.crashed = false;
@@ -100,10 +103,26 @@ export class Skier {
     this.grabTime = 0;
   }
 
+  // After a crash (or R in free ride): back to where the skier was safely
+  // riding a couple of seconds earlier, facing the way they were going.
+  respawn() {
+    const s = this._safe;
+    const i = Math.max(0, s.length - 5);
+    const p = s[i];
+    s.length = i + 1; // the spots after it led to the crash
+    this._safeT = 1;
+    if (p) this.spawnAt(p.x, p.z, p.yaw, 4);
+    else this.reset();
+  }
+
+  // home: where reset() puts the skier ({x, z, yaw}); the race sets it per course.
   reset() {
-    this.startZ = 0;
     this.distance = 0;
-    this.spawn(0, 2);
+    this._safe.length = 0;
+    const h = this.home || summitSpawn();
+    this.spawnAt(h.x, h.z, h.yaw, 2);
+    this.startX = this.position.x;
+    this.startZ = this.position.z;
   }
 
   skiPoints(outL, outR) {
@@ -113,7 +132,7 @@ export class Skier {
   }
 
   update(dt, controls, terrain) {
-    if (controls.consumeRestart()) this.spawn(this.position.z, 4);
+    if (controls.consumeRestart()) this.respawn();
     if (controls.consumeJump()) this._pendingJump = true;
     this._acc += Math.min(dt, 0.1);
     while (this._acc >= STEP) {
@@ -124,7 +143,17 @@ export class Skier {
     }
     if (!this.onSnow && !this.crashed) this._pendingJump = false;
     this.speed = this.velocity.length();
-    this.distance = Math.max(this.distance, this.startZ - this.position.z);
+    this.distance = Math.max(this.distance, Math.hypot(this.position.x - this.startX, this.position.z - this.startZ));
+    // remember safe spots: on the snow, moving, not on a wall
+    if ((this._safeT -= dt) <= 0 && this.onSnow && !this.crashed && this.speed > 2) {
+      normalAt(this.position.x, this.position.z, _n);
+      if (_n.y > 0.8) {
+        this._safeT = 0.4;
+        const v = this.velocity;
+        this._safe.push({ x: this.position.x, z: this.position.z, yaw: Math.atan2(-v.x, -v.z) });
+        if (this._safe.length > 12) this._safe.shift();
+      }
+    }
     this.animate(dt, controls);
   }
 
@@ -135,7 +164,7 @@ export class Skier {
     if (this.crashed && this.rig.ragdoll) {
       // the ragdoll owns the body; follow it
       this.crashTimer -= dt;
-      if (this.crashTimer <= 0) this.spawn(p.z, 4);
+      if (this.crashTimer <= 0) this.respawn();
       return;
     }
     if (this.crashed) {
@@ -150,7 +179,7 @@ export class Skier {
         if (vn < 0) v.addScaledVector(_n, -vn);
         v.multiplyScalar(Math.exp(-2.2 * dt));
       }
-      if (this.crashTimer <= 0) this.spawn(p.z, 4);
+      if (this.crashTimer <= 0) this.respawn();
       return;
     }
 

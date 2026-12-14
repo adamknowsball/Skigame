@@ -16,14 +16,15 @@ for (const def of COURSES) {
   let crashes = 0;
   const why = {};
   skier.on('crash', (e) => { crashes++; why[e.reason] = (why[e.reason] || 0) + 1; });
-  skier.reset();
   const c = buildCourse(def);
+  skier.home = c.spawn;
+  skier.reset();
   const targets = [...c.gates, c.finish];
   let gi = 0, t = 0, made = 0, missed = 0;
   const prev = targets.map(() => -1);
   while (gi < targets.length && t < 600) {
     const dt = 1 / 60;
-    terrain.update(skier.position.x, skier.position.z, 99);
+    terrain.update(skier.position.x, skier.position.z, 99, skier.velocity.x, skier.velocity.z);
     const g = targets[gi];
     // aim a bit past the gate centre along the run
     const tx = g.x + g.tx * 4, tz = g.z + g.tz * 4;
@@ -35,6 +36,8 @@ for (const def of COURSES) {
     const dist = Math.hypot(dx, dz);
     ctl.tuck = Math.abs(err) < 0.06 && skier.speed < VMAX;
     ctl.brake = skier.speed > VMAX || (Math.abs(err) > 0.25 && dist < 30 && skier.speed > VMAX * 0.7);
+    // no tuck / brake in the air: those are flips now
+    if (skier.airborne) ctl.tuck = ctl.brake = false;
     skier.update(dt, ctl, terrain);
     t += dt;
     const l = gateLocal(g, skier.position.x, skier.position.z);
