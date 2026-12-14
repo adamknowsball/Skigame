@@ -68,6 +68,14 @@ function frameFrom(up, right, out) {
 
 const qEuler = (x, y, z, order = 'XYZ', out = new THREE.Quaternion()) => out.setFromEuler(_e.set(x, y, z, order));
 
+// Grabs: which hand reaches which ski, where (foot space), and how the skis tilt.
+const GRABS = {
+  Mute: { hand: -1, side: 1, pt: [-0.07, -0.085, -0.18], pitch: 0.18 },
+  Safety: { hand: 1, side: 1, pt: [0.08, -0.085, 0.04], pitch: 0.2 },
+  Japan: { hand: 1, side: 1, pt: [0.0, -0.06, -0.38], pitch: 0.45 },
+  Tail: { hand: 1, side: 1, pt: [0.06, -0.09, 0.42], pitch: -0.3 },
+};
+
 const JOINTS = [
   'pelvis', 'waist', 'neck', 'head', 'hipL', 'hipR', 'kneeL', 'kneeR', 'ankleL', 'ankleR',
   'shoL', 'shoR', 'elbL', 'elbR', 'wriL', 'wriR', 'gripL', 'gripR', 'poleL', 'poleR',
@@ -83,20 +91,21 @@ export class SkierRig {
     this.J = {};
     for (const k of JOINTS) this.J[k] = new THREE.Vector3();
     this.Q = { pelvis: new THREE.Quaternion(), chest: new THREE.Quaternion(), head: new THREE.Quaternion(), footL: new THREE.Quaternion(), footR: new THREE.Quaternion() };
-    this.st = { t: 0, air: 0, grab: 0, spinW: 0, comp: 0, compV: 0, pop: 0, plant: 0, plantSide: 1, lastSide: 0, twist: 0, look: 0 };
+    this.st = { t: 0, air: 0, grab: 0, grabType: 'Mute', flipW: 0, spinW: 0, comp: 0, compV: 0, pop: 0, plant: 0, plantSide: 1, lastSide: 0, twist: 0, look: 0, sw: 0, swSide: 1 };
     this.ragdoll = null;
 
     skier.on('jump', () => { this.st.pop = 1; });
     skier.on('land', ({ impact, airTime }) => {
-      const k = clamp(impact / 11, 0.15, 1) * clamp(airTime / 0.6, 0.4, 1);
-      this.st.compV += 8 * k;
+      // knees act like shocks: big drops sink deep and rebound once
+      const k = clamp(impact / 10, 0.2, 1.3) * clamp(airTime / 0.5, 0.5, 1);
+      this.st.compV += 7.5 * k;
       this.st.grab = 0;
     });
   }
 
   reset() {
     this.ragdoll = null;
-    Object.assign(this.st, { air: 0, grab: 0, spinW: 0, comp: 0, compV: 0, pop: 0, plant: 0, twist: 0 });
+    Object.assign(this.st, { air: 0, grab: 0, flipW: 0, spinW: 0, comp: 0, compV: 0, pop: 0, plant: 0, twist: 0, sw: 0 });
   }
 
   update(dt, controls) {
@@ -119,16 +128,25 @@ export class SkierRig {
     const steer = controls ? controls.steer : 0;
     const air = (st.air = damp(st.air, s.airborne ? 1 : 0, s.airborne ? 9 : 16, dt));
     const brake = s.brakeAmount;
-    st.grab = damp(st.grab, s.airborne && s.airTime > 0.18 && controls?.tuck ? 1 : 0, 9, dt);
+    if (s.grab) st.grabType = s.grab;
+    st.grab = damp(st.grab, s.grab && controls?.jumpHeld && s.airborne ? 1 : 0, 10, dt);
     const grab = st.grab;
-    const tk = s.tuckAmount * (1 - grab) * (1 - air * 0.5);
+    const G = GRABS[st.grabType] || GRABS.Mute;
+    st.flipW = damp(st.flipW, s.airborne ? clamp(Math.abs(s.flipRate) / 5, 0, 1) : 0, 8, dt);
+    const flipW = st.flipW * (1 - grab);
+    const tk = s.tuckAmount * (1 - grab) * (1 - air * 0.5) * (s.airborne ? 0 : 1);
     st.spinW = damp(st.spinW, s.airborne ? clamp(s.yawRate / 3.6, -1, 1) : 0, 7, dt);
     const spin = st.spinW;
 
-    // landing absorption: damped spring kicked by 'land'
-    const k = 170;
-    st.compV += (-k * st.comp - 2 * Math.sqrt(k) * 0.5 * st.compV) * dt;
-    st.comp = clamp(st.comp + st.compV * dt, -0.25, 1);
+    // knee suspension: a soft, under-damped spring kicked by landings and bumps
+    st.compV += Math.min(s.compress, 4) * 0.45;
+    s.compress = 0;
+    const k = 95;
+    const sub = 4;
+    for (let i = 0; i < sub; i++) {
+      st.compV += (-k * st.comp - 2 * Math.sqrt(k) * 0.32 * st.compV) * (dt / sub);
+      st.comp = clamp(st.comp + st.compV * (dt / sub), -0.3, 1);
+    }
     const comp = Math.max(0, st.comp);
     st.pop = Math.max(0, st.pop - dt * 3.5);
     const pop = Math.sin(st.pop * Math.PI) * (st.pop > 0 ? 1 : 0);
@@ -149,6 +167,11 @@ export class SkierRig {
     const hs = Math.hypot(_t.x, _t.z);
     let travel = hs > 1.5 ? Math.atan2(-_t.x, -_t.z) : 0;
     if (Math.abs(travel) > Math.PI / 2) travel -= Math.sign(travel) * Math.PI;
+    // riding switch: look back over the shoulder on the side we're travelling
+    const swTarget = s.switch && !s.airborne ? 1 : 0;
+    if (swTarget && st.sw < 0.05) st.swSide = Math.sign(_t.x || 1);
+    st.sw = damp(st.sw, swTarget, 6, dt);
+    const sw = st.sw;
     st.twist = damp(st.twist, clamp(travel, -1.1, 1.1) * (1 - air), 8, dt);
     const wedge = brake * clamp(1 - Math.abs(st.twist) / 0.4, 0, 1) * (1 - air);
 
@@ -167,20 +190,20 @@ export class SkierRig {
       const qf = Q['foot' + S];
       const yaw = side * wedge * 0.36;
       const edge = e - side * wedge * 0.28;
-      const pitch = 0.1 * air + (side > 0 ? 0.25 : 0.12) * grab;
+      const pitch = 0.1 * air + G.pitch * grab - 0.1 * flipW;
       qEuler(0, yaw, 0, 'XYZ', qf);
       qf.multiply(qEuler(0, 0, -edge, 'XYZ', _qa));
       qf.multiply(qEuler(pitch, 0, 0, 'XYZ', _qa));
-      const lift = 0.1 * air + (side > 0 ? 0.3 : 0.2) * grab;
+      const lift = 0.1 * air + (side === G.side ? 0.3 : 0.22) * grab + 0.24 * flipW;
       _t.set(side * w, lift, side === inside ? -lead : lead * 0.3);
       J['ankle' + S].copy(_t).add(_u.set(0, DIM.ankleH, -0.03).applyQuaternion(qf));
     }
 
     // ---- pelvis ----
-    const hipH = 0.9 - 0.3 * tk - 0.12 * brake - 0.09 * air - 0.1 * grab - 0.32 * comp + 0.1 * pop - 0.05 * Math.abs(lean) + breathe;
+    const hipH = 0.9 - 0.3 * tk - 0.12 * brake - 0.09 * air - 0.1 * grab - 0.08 * flipW - 0.4 * comp + 0.1 * pop - 0.05 * Math.abs(lean) + breathe;
     const pz = 0.05 + 0.13 * tk + 0.1 * brake + 0.06 * comp;
     J.pelvis.set(Math.sin(L) * hipH, Math.cos(L) * hipH, pz);
-    const pelvisPitch = 0.26 + 0.5 * tk + 0.12 * air + 0.3 * comp - 0.12 * brake + 0.3 * grab - 0.1 * pop;
+    const pelvisPitch = 0.26 + 0.5 * tk + 0.12 * air + 0.34 * comp - 0.12 * brake + 0.3 * grab + 0.35 * flipW - 0.1 * pop;
     const pelvisYaw = st.twist * 0.3 - spin * 0.15;
     qEuler(0, 0, -L * 0.95, 'XYZ', Q.pelvis).multiply(qEuler(-pelvisPitch, pelvisYaw, 0, 'YXZ', _qa));
 
@@ -201,12 +224,12 @@ export class SkierRig {
     }
 
     // ---- spine and head ----
-    const chestPitch = 0.12 + 0.6 * tk + 0.18 * comp + 0.08 * air + 0.2 * grab - 0.08 * pop + breathe * 2;
-    const chestYaw = st.twist * 0.55 + spin * 0.55;
+    const chestPitch = 0.12 + 0.6 * tk + 0.22 * comp + 0.08 * air + 0.2 * grab + 0.3 * flipW - 0.08 * pop + breathe * 2;
+    const chestYaw = st.twist * 0.55 + spin * 0.55 + sw * st.swSide * 0.4;
     Q.chest.copy(Q.pelvis).multiply(qEuler(-chestPitch, chestYaw, L * 0.5, 'YZX', _qa));
     J.waist.copy(_u.set(0, DIM.waistUp, 0).applyQuaternion(Q.pelvis)).add(J.pelvis);
     J.neck.copy(_u.set(0, DIM.chestLen, 0).applyQuaternion(Q.chest)).add(J.waist);
-    st.look = damp(st.look, steer * 0.25 * (1 - air) + spin * 0.6 + st.twist * 0.25, 6, dt);
+    st.look = damp(st.look, steer * 0.25 * (1 - air) * (1 - sw) + spin * 0.6 + st.twist * 0.25 + sw * st.swSide * 1.0, 6, dt);
     const headPitch = (pelvisPitch + chestPitch) * 0.82 - 0.08;
     Q.head.copy(Q.chest).multiply(qEuler(headPitch, st.look, L * 0.3, 'YZX', _qa));
     J.head.copy(_u.set(0, 0.13, 0).applyQuaternion(Q.head)).add(J.neck);
@@ -221,6 +244,7 @@ export class SkierRig {
       _t.lerp(_u.set(side * 0.1, 0.38, -0.34), tk);
       _t.lerp(_u.set(side * 0.38, 0.14, -0.26), brake * (1 - tk));
       _t.lerp(_u.set(side * 0.46, 0.26, -0.12), air * (1 - grab));
+      _t.lerp(_u.set(side * 0.2, 0.12, -0.36), flipW);
       const sp = Math.abs(spin);
       if (side === lead2) _t.add(_u.set(side * 0.05, 0.04, 0.32).multiplyScalar(sp));
       else _t.add(_u.set(-side * 0.42, 0.04, -0.06).multiplyScalar(sp));
@@ -229,8 +253,9 @@ export class SkierRig {
       if (side === st.plantSide) _t.lerp(_u.set(side * 0.34, 0.04, -0.48), plantW);
       _t.y += breathe;
       const hand = _w.copy(_t).applyQuaternion(Q.chest).add(J.waist);
-      if (side > 0 && grab > 0.01) {
-        _u.set(0.08, -0.085, 0.04).applyQuaternion(Q.footR).add(J.ankleR);
+      if (side === G.hand && grab > 0.01) {
+        const F = G.side < 0 ? 'L' : 'R';
+        _u.set(G.pt[0], G.pt[1], G.pt[2]).applyQuaternion(Q['foot' + F]).add(J['ankle' + F]);
         hand.lerp(_u, grab);
       }
       _n.set(side * 0.7, -0.5, 0.6).applyQuaternion(Q.chest);
