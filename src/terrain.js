@@ -189,7 +189,9 @@ export class Terrain {
     this.quality = quality;
     this.group = new THREE.Group();
     scene.add(this.group);
-    this.material = createSnowMaterial();
+    // chunks are cut away under the deformable patch (trails.js); kickers are not
+    this.material = createSnowMaterial({ hole: true });
+    this.kickerMaterial = createSnowMaterial();
     this.treeGeometry = buildTreeGeometry();
     this.treeMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
     this.chunks = new Map();
@@ -236,7 +238,7 @@ export class Terrain {
     }
     for (let k = kMin; k <= kMax; k++) {
       if (!this.kickers.has(k)) {
-        const m = buildKickerMesh(k, this.material);
+        const m = buildKickerMesh(k, this.kickerMaterial);
         this.group.add(m);
         this.kickers.set(k, m);
       }
