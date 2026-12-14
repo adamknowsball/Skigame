@@ -43,13 +43,13 @@ void main() {
   float tu = dot(vP - a, ab) / max(dot(ab, ab), 1e-6);
   float t = clamp(tu, 0.0, 1.0);
   float x = length(vP - a - ab * t) / vParams.x; // 1 = groove wall
-  float depth = vParams.y * (1.0 - smoothstep(0.45, 1.0, x));
-  float berm = vParams.z * smoothstep(0.75, 1.15, x) * (1.0 - smoothstep(1.25, 2.3, x));
+  float depth = vParams.y * (1.0 - smoothstep(0.3, 1.05, x)); // wide enough walls for the patch mesh to resolve without stair-stepping
+  float berm = vParams.z * smoothstep(0.8, 1.3, x) * (1.0 - smoothstep(1.4, 2.4, x));
   // Berms only along the sides of a moving segment: the round end caps would
   // otherwise pile snow into the next segment's groove every frame (a ladder
   // of ridges). Single-point stamps (landings) keep their round rim.
   float over = max(-tu, tu - 1.0) * len;
-  berm *= mix(1.0, 1.0 - smoothstep(0.0, vParams.x * 0.6, over), smoothstep(0.01, 0.06, len));
+  berm *= mix(1.0, 1.0 - smoothstep(0.0, vParams.x * 1.3, over), smoothstep(0.01, 0.06, len));
   float packed = vParams.w * (1.0 - smoothstep(0.85, 1.1, x));
   if (depth + berm + packed <= 0.0) discard;
   gl_FragColor = vec4(depth, berm, packed, 1.0);
@@ -139,6 +139,9 @@ export class SnowTrails {
     // previous ski points (null = lift the pen)
     this.prevL = null;
     this.prevR = null;
+    this.pathL = { p: new Float32Array(4), n: 0 };
+    this.pathR = { p: new Float32Array(4), n: 0 };
+    this.pathC = { p: new Float32Array(4), n: 0 };
     this.sink = 0;
 
     skier.on('land', ({ impact }) => this.onLand(impact));
@@ -172,7 +175,33 @@ export class SnowTrails {
     this.patchJ = NaN;
   }
 
-  lift() { this.prevL = this.prevR = null; }
+  lift() {
+    this.prevL = this.prevR = null;
+    this.pathL.n = this.pathR.n = this.pathC.n = 0;
+  }
+
+  // Stamps a smooth (C1) curve instead of straight per-frame segments: from the
+  // midpoint of the last two points to the midpoint of the newest two, bent
+  // through the middle point (Chaikin). Straight segments meet at small angles,
+  // and a low sun shows every one of those kinks on a deep groove wall.
+  curveStamp(path, x, z, halfW, depth, berm, packed) {
+    const p = path.p;
+    if (path.n === 0) { p[0] = p[2] = x; p[1] = p[3] = z; path.n = 1; return; }
+    if (Math.hypot(x - p[2], z - p[3]) < 0.02) return; // standing still
+    const ax = (p[0] + p[2]) / 2, az = (p[1] + p[3]) / 2;
+    const cx = p[2], cz = p[3];
+    const bx = (p[2] + x) / 2, bz = (p[3] + z) / 2;
+    const N = 4;
+    let lx = ax, lz = az;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N, u = 1 - t;
+      const qx = u * u * ax + 2 * u * t * cx + t * t * bx;
+      const qz = u * u * az + 2 * u * t * cz + t * t * bz;
+      this.stamp(lx, lz, qx, qz, halfW, depth, berm, packed);
+      lx = qx; lz = qz;
+    }
+    p[0] = p[2]; p[1] = p[3]; p[2] = x; p[3] = z;
+  }
 
   // ---- trail map window ----
   recenter(px, pz, vx, vz) {
@@ -283,19 +312,14 @@ export class SnowTrails {
         groove = sm.groove;
         // slower = sinks deeper (no speed to plane on top of the powder)
         const sinkK = 1 - 0.35 * Math.min(1, s.speed / 25);
-        if (this.prevL) {
-          this.stamp(this.prevL.x, this.prevL.z, _l.x, _l.z, halfW, groove, berm, packed);
-          this.stamp(this.prevR.x, this.prevR.z, _r.x, _r.z, halfW, groove, berm, packed);
-          const ax = (this.prevL.x + this.prevR.x) / 2, az = (this.prevL.z + this.prevR.z) / 2;
-          const bx = (_l.x + _r.x) / 2, bz = (_l.z + _r.z) / 2;
-          const span = Math.hypot(_l.x - _r.x, _l.z - _r.z);
-          this.stamp(ax, az, bx, bz, span * 0.5 + 0.16 + (halfW - 0.1) * 0.7, 0.62 * sinkK * (1 - 0.3 * (halfW - 0.1) / 0.55), 1, packed * 0.7);
-        } else {
-          this.prevL = new THREE.Vector3();
-          this.prevR = new THREE.Vector3();
-        }
-        this.prevL.copy(_l);
-        this.prevR.copy(_r);
+        // ski spacing moves with the legs; smooth it so the trench walls stay straight
+        sm.span = (sm.span ?? 0.3) + (Math.hypot(_l.x - _r.x, _l.z - _r.z) - (sm.span ?? 0.3)) * (1 - Math.exp(-4 * dt));
+        const trenchW = sm.span * 0.5 + 0.16 + (halfW - 0.1) * 0.7;
+        const trenchD = 0.62 * sinkK * (1 - 0.3 * (halfW - 0.1) / 0.55);
+        this.curveStamp(this.pathL, _l.x, _l.z, halfW, groove, berm, packed);
+        this.curveStamp(this.pathR, _r.x, _r.z, halfW, groove, berm, packed);
+        this.curveStamp(this.pathC, (_l.x + _r.x) / 2, (_l.z + _r.z) / 2, trenchW, trenchD, 1, packed * 0.7);
+        this.prevL = true;
         groove *= sinkK;
         // ploughing costs speed, more so when the skis are sideways
         s.powderDrag = 0.045 + 0.3 * skid;

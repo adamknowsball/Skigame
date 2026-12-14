@@ -32,6 +32,8 @@ function patchOutput(pass) {
       float lum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
       float hi = smoothstep(0.15, 1.5, lum);
       gl_FragColor.rgb *= mix(vec3(0.97, 0.99, 1.04), vec3(1.02, 1.0, 0.97), hi);
+      // AgX is a little flat: win back some saturation (it runs before tone mapping)
+      gl_FragColor.rgb = max(mix(vec3(lum), gl_FragColor.rgb, 1.12), 0.0);
     `);
   m.needsUpdate = true;
 }
