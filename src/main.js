@@ -10,6 +10,9 @@ import { createBackdrop } from './backdrop.js';
 import { SnowTrails } from './trails.js';
 import { PowderSpray } from './powder.js';
 import { snowUniforms } from './snow.js';
+import { CourseView } from './gates.js';
+import { Race } from './race.js';
+import { RaceUI } from './raceui.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -33,10 +36,7 @@ skier.reset();
 terrain.update(skier.position.x, skier.position.z, Infinity);
 
 skier.on('land', ({ airTime, spin }) => {
-  const turns = Math.round(Math.abs(spin) / (Math.PI * 2) * 2) / 2; // nearest 180
-  const deg = turns * 360;
-  if (deg >= 180) hud.flash(`${deg}!`);
-  else if (airTime > 1) hud.flash(`${airTime.toFixed(1)}s air`);
+  // trick points and popups are handled by the race (race.js / raceui.js)
   chase.shake = Math.min(1, airTime * 0.4);
   if (airTime > 0.4) haptic(Math.min(60, 15 + airTime * 20));
 });
@@ -51,9 +51,12 @@ skier.on('crash', ({ reason }) => {
 export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms };
 window.game = game;
 
+// Runs: start gate, gates, finish, timer, score. Free ride is the old open mountain.
+const courseView = new CourseView(scene);
+const race = new Race({ skier, terrain, view: courseView });
 let playing = false;
 const startEl = document.getElementById('start');
-document.getElementById('go').addEventListener('click', () => {
+function enterPlay() {
   startEl.classList.add('hidden');
   document.body.classList.add('playing');
   playing = true;
@@ -62,7 +65,26 @@ document.getElementById('go').addEventListener('click', () => {
   if (controls.isTouch && !document.fullscreenElement) {
     document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
   }
+}
+function showMenu() {
+  playing = false;
+  game.paused = false;
+  pausedEl.classList.add('hidden');
+  document.body.classList.remove('playing');
+  startEl.classList.remove('hidden');
+  race.toMenu();
+  chase.snap();
+}
+game.race = race;
+const freeRide = () => { enterPlay(); race.freeRide(); chase.snap(); };
+const raceUI = new RaceUI(race, {
+  onPlay: (i) => { enterPlay(); race.startCourse(i); chase.snap(); },
+  onFree: freeRide,
+  onMenu: showMenu,
 });
+// skier stands still in the start gate / brakes to a stop after the finish
+const idle = { steer: 0, tuck: false, brake: false, consumeJump: () => false, consumeRestart: () => false };
+const coast = { ...idle, brake: true };
 
 // Graphics setting on the start screen: Auto (adaptive) or a fixed tier.
 const gfxBtn = document.getElementById('gfx');
@@ -81,6 +103,7 @@ function setPaused(p) {
   pausedEl.classList.toggle('hidden', !p);
 }
 document.getElementById('resume').addEventListener('click', () => setPaused(false));
+document.getElementById('quit').addEventListener('click', showMenu);
 document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
 
 // ?fps shows frame rate and the current quality level
@@ -99,8 +122,12 @@ window.addEventListener('resize', resize);
 const timer = new THREE.Timer();
 timer.connect(document);
 export function frame(dt) {
-  if (playing) skier.update(dt, controls, terrain);
-  else skier.animate(dt, controls);
+  if (playing && race.course && controls.consumeRestart() && race.mode !== 'finished') { race.restart(); chase.snap(); }
+  if (!playing) controls.consumeRestart();
+  if (!playing || race.holding) skier.animate(dt, idle);
+  else skier.update(dt, race.coasting ? coast : controls, terrain);
+  race.update(dt);
+  raceUI.update();
   trails.update(dt);
   terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame);
   lights.follow(skier.position);
@@ -113,7 +140,9 @@ export function frame(dt) {
 }
 game.frame = frame;
 game.snapCamera = () => chase.snap();
-game.start = () => document.getElementById('go').click();
+game.start = (i = 0) => raceUI.onPlay(i);
+game.freeRide = freeRide;
+
 
 // On touch devices with 90-120 Hz screens, draw at 60 to save battery and heat.
 const limiter = new FrameLimiter(controls.isTouch);
