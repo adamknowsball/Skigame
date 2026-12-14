@@ -39,6 +39,9 @@ void main() {
   vec3 n = vec3(c, sqrt(1.0 - r2));
   float lit = clamp(dot(n, sunView) * 0.6 + 0.55, 0.0, 1.0);
   vec3 col = mix(shadeColor, litColor, lit);
+  // backlit powder glows: fine snow scatters sunlight forwards, towards the camera
+  float fwd = pow(max(-sunView.z, 0.0), 3.0) * (vKind > 0.5 ? 1.1 : 0.6);
+  col += litColor * fwd;
   float soft = vKind > 0.5 ? pow(1.0 - r2, 1.6) : smoothstep(1.0, 0.35, r2);
   gl_FragColor = vec4(col, vAlpha * soft);
 }`;
@@ -168,18 +171,39 @@ export class PowderSpray {
       const dir = Math.abs(vl) > 0.4 ? Math.sign(vl) : Math.sign(s.yawRate || 1);
       const edge = Math.abs(s.edge);
       const spray = s.speed * (1.1 * s.skid + 0.8 * edge * Math.sqrt(edge) + 0.03);
-      this.carry += spray * 26 * this.rate * dt;
+      this.carry += spray * 40 * this.rate * dt;
       while (this.carry >= 1) {
         this.carry -= 1;
         const src = Math.random() < 0.5 ? _l : _r;
         const back = 0.2 + Math.random() * 0.7; // along the ski towards the tail
-        const out = (2 + s.speed * (0.18 + 0.25 * s.skid)) * (0.4 + Math.random() * 0.8);
+        const out = (2.5 + s.speed * (0.22 + 0.3 * s.skid)) * (0.4 + Math.random() * 0.8);
         _v.copy(v).multiplyScalar(0.55 + Math.random() * 0.2)
           .addScaledVector(_right, dir * out)
-          .addScaledVector(s.up, 1.2 + Math.random() * (2 + 2.5 * edge));
+          .addScaledVector(s.up, 1.5 + Math.random() * (2.5 + 3 * edge));
         this.emit(src.x - s.heading.x * back, src.y + 0.04, src.z - s.heading.z * back,
           _v.x + (Math.random() - 0.5), _v.y, _v.z + (Math.random() - 0.5),
-          0.6 + Math.random() * 0.6, 0.06 + Math.random() * 0.09, 0.16, 0.95, 1.4, 0);
+          0.6 + Math.random() * 0.7, 0.07 + Math.random() * 0.12, 0.2, 0.95, 1.4, 0);
+      }
+      // bow wave: the shins and ski tips plough through the powder and throw a
+      // constant fan of snow up and out to both sides, even running straight
+      this.carryBow = (this.carryBow || 0) + s.speed * 9 * this.rate * dt;
+      while (this.carryBow >= 1) {
+        this.carryBow -= 1;
+        const left = Math.random() < 0.5;
+        const src = left ? _l : _r;
+        const side = left ? -1 : 1;
+        const fwd = Math.random() * 0.5;
+        _v.copy(v).multiplyScalar(0.7 + Math.random() * 0.2)
+          .addScaledVector(_right, side * (0.8 + Math.random() * 1.4 + s.speed * 0.05))
+          .addScaledVector(s.up, 1.4 + Math.random() * 2.2 + s.speed * 0.04);
+        this.emit(src.x + s.heading.x * fwd + _right.x * side * 0.12, src.y + 0.12, src.z + s.heading.z * fwd + _right.z * side * 0.12,
+          _v.x + (Math.random() - 0.5) * 0.6, _v.y, _v.z + (Math.random() - 0.5) * 0.6,
+          0.5 + Math.random() * 0.5, 0.07 + Math.random() * 0.1, 0.2, 0.9, 1.8, 0);
+        // some of it breaks up into a fine cloud
+        if (Math.random() < 0.15) {
+          this.emit(src.x, src.y + 0.25, src.z, v.x * 0.5 + _right.x * side, 0.5 + Math.random(), v.z * 0.5 + _right.z * side,
+            1.2 + Math.random(), 0.3 + Math.random() * 0.3, 1.4 + Math.random() * 1.2, 0.35, 2.8, 1);
+        }
       }
       // fine powder cloud: a little all the time at speed, a lot in hard turns
       this.carryPuff += (s.speed * 0.35 + spray * 2.2) * this.rate * dt;

@@ -10,12 +10,13 @@ import { createBackdrop } from './backdrop.js';
 import { SnowTrails } from './trails.js';
 import { PowderSpray } from './powder.js';
 import { snowUniforms } from './snow.js';
+import { PostFX } from './postfx.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
 const renderer = createRenderer(canvas, quality);
 const scene = new THREE.Scene();
-createSky(scene, quality);
+const sky = createSky(scene, quality, renderer);
 const lights = createLights(scene, quality);
 const backdrop = createBackdrop(scene);
 const adaptive = new AdaptiveQuality({ renderer, scene, lights, quality });
@@ -24,6 +25,8 @@ const terrain = new Terrain(scene, quality);
 const skier = new Skier(scene);
 const chase = new ChaseCamera(window.innerWidth / window.innerHeight);
 const hud = new Hud();
+const post = new PostFX(renderer, scene, chase.camera, quality);
+adaptive.onChange(() => { post.setQuality(quality); post.setSize(); sky.setFar(quality.fogFar); });
 initControls(canvas);
 const trails = new SnowTrails(renderer, scene, skier, quality);
 const powder = new PowderSpray(scene, skier, quality);
@@ -48,7 +51,7 @@ skier.on('crash', ({ reason }) => {
 });
 
 // Exposed for other systems (snow trails, audio, debugging).
-export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms };
+export const game = { THREE, pathX, heightAt, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post };
 window.game = game;
 
 let playing = false;
@@ -93,6 +96,7 @@ function resize() {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   chase.camera.aspect = window.innerWidth / window.innerHeight;
   chase.camera.updateProjectionMatrix();
+  post.setSize();
 }
 window.addEventListener('resize', resize);
 
@@ -103,13 +107,14 @@ export function frame(dt) {
   else skier.animate(dt, controls);
   trails.update(dt);
   terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame);
-  lights.follow(skier.position);
+  lights.follow(skier.position, skier.velocity);
   snowUniforms.sunDir.value.copy(lights.sun.position).sub(lights.sun.target.position).normalize();
   chase.update(dt, skier);
   powder.update(dt, chase.camera, renderer);
   backdrop.follow(chase.camera);
+  sky.follow(chase.camera, dt);
   hud.update(dt, skier);
-  renderer.render(scene, chase.camera);
+  post.render(dt);
 }
 game.frame = frame;
 game.snapCamera = () => chase.snap();

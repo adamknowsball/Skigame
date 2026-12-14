@@ -18,9 +18,9 @@ import * as THREE from 'three';
 // Snow detail per quality tier. Uses quality.tier when present (adaptive
 // quality), otherwise guesses from the terrain mesh density.
 const SNOW_TIERS = {
-  low: { trailRes: 1024, trailSize: 80, patchSize: 32, patchSubdiv: 10, powderMax: 1000, powderRate: 0.5 },
-  medium: { trailRes: 1024, trailSize: 96, patchSize: 36, patchSubdiv: 12, powderMax: 1800, powderRate: 0.75 },
-  high: { trailRes: 2048, trailSize: 128, patchSize: 48, patchSubdiv: 12, powderMax: 4000, powderRate: 1 },
+  low: { trailRes: 1024, trailSize: 80, patchSize: 32, patchSubdiv: 10, powderMax: 1400, powderRate: 0.5 },
+  medium: { trailRes: 1024, trailSize: 96, patchSize: 36, patchSubdiv: 12, powderMax: 2600, powderRate: 0.75 },
+  high: { trailRes: 2048, trailSize: 128, patchSize: 48, patchSubdiv: 12, powderMax: 6000, powderRate: 1 },
 };
 export function snowSettings(quality) {
   const tier = SNOW_TIERS[quality.tier] ? quality.tier : quality.chunkSegments >= 48 ? 'high' : 'medium';
@@ -32,8 +32,8 @@ export const snowUniforms = {
   trailCenter: { value: new THREE.Vector2(0, 0) },
   trailSize: { value: 1 },
   trailTexel: { value: 1 },
-  trailDepth: { value: 0.16 },
-  trailBerm: { value: 0.06 },
+  trailDepth: { value: 0.4 }, // deep, fluffy powder: skis plough in up to the boots
+  trailBerm: { value: 0.17 },
   holeMin: { value: new THREE.Vector2(1e9, 1e9) },
   holeMax: { value: new THREE.Vector2(-1e9, -1e9) },
   sunDir: { value: new THREE.Vector3(0.45, 0.83, 0.3).normalize() },
