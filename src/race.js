@@ -1,4 +1,5 @@
 import { COURSES, MISS_PENALTY, buildCourse, gateLocal } from './courses.js';
+import { runStart, RUN_BY_ID } from './world.js';
 
 // Game mode for timed runs: countdown, gates, tricks, near misses, finish.
 // It does not move the skier; main.js asks it which controls to feed the skier
@@ -13,7 +14,8 @@ import { COURSES, MISS_PENALTY, buildCourse, gateLocal } from './courses.js';
 //   a missed gate (+3 s) or a crash resets the combo
 //   finish bonus   50 per second under the bronze time
 
-const STORE = 'powderline.runs.v1';
+// v2: the open mountain (v1 records were on the old single valley)
+const STORE = 'powderline.runs.v2';
 const SPIN_POINTS = [[900, 2200], [720, 1500], [540, 1000], [360, 600], [180, 250]];
 
 function loadSave() {
@@ -55,6 +57,7 @@ export class Race {
     this.index = index;
     this.def = COURSES[index];
     this.course = buildCourse(this.def);
+    this.skier.home = this.course.spawn;
     this.view.build(this.course);
     this.restart();
   }
@@ -86,6 +89,7 @@ export class Race {
     this.view.clear();
     this.course = null;
     this.mode = 'free';
+    this.skier.home = runStart(RUN_BY_ID.bowl);
     this.skier.reset();
     this.emit('free', {});
   }
@@ -94,6 +98,7 @@ export class Race {
     this.view.clear();
     this.course = null;
     this.mode = 'menu';
+    this.skier.home = runStart(RUN_BY_ID.bowl);
     this.skier.reset();
     this.emit('menu', {});
   }
@@ -243,6 +248,7 @@ export class Race {
   // progress 0..1 down the course
   progress() {
     if (!this.course) return 0;
-    return Math.min(1, Math.max(0, -this.skier.position.z / this.course.length));
+    const p = this.skier.position;
+    return Math.min(1, Math.max(0, (Math.hypot(p.x, p.z) - this.course.r0) / this.course.length));
   }
 }

@@ -1,8 +1,9 @@
-import { pathX, pathSlope, kickerZs } from './terrain.js';
+import { RUN_BY_ID, runFrame, featuresOnRun, SUMMIT_PAD } from './world.js';
 import { mulberry32 } from './noise.js';
 
 // Runs: fixed courses down the mountain, each with a start, gates and a finish.
-// Downhill is -Z. Every course starts at z = 0 (where the skier spawns).
+// Each course follows one of the mountain's runs (world.js), from r0 metres
+// below the summit for `length` metres. Positions along a run are given by r.
 //
 // A gate is a pair of poles across the run. Ride between them to make it;
 // riding past outside them is a miss and adds a time penalty.
@@ -18,7 +19,9 @@ export const COURSES = [
   {
     id: 'first-tracks',
     name: 'First Tracks',
-    blurb: 'Short and wide open. Learn to carve through the gates.',
+    blurb: 'Off the summit down the Big Bowl. Wide open, learn to carve.',
+    run: 'bowl',
+    r0: SUMMIT_PAD + 6,
     length: 700,
     spacing: 60,
     width: 13,
@@ -30,7 +33,9 @@ export const COURSES = [
   {
     id: 'pine-slalom',
     name: 'Pine Slalom',
-    blurb: 'Tighter gates that swing side to side between the trees.',
+    blurb: 'Tight gates on the Pine Woods trail, trees on both sides.',
+    run: 'forest',
+    r0: 760,
     length: 1300,
     spacing: 50,
     width: 10,
@@ -42,7 +47,9 @@ export const COURSES = [
   {
     id: 'kicker-alley',
     name: 'Kicker Alley',
-    blurb: 'Every kicker has a gate behind it. Send it, spin for points.',
+    blurb: 'The Jump Line: kicker sets and table tops, a gate behind each one.',
+    run: 'park',
+    r0: SUMMIT_PAD + 6,
     length: 1800,
     spacing: 70,
     width: 9,
@@ -52,9 +59,25 @@ export const COURSES = [
     medals: null,
   },
   {
+    id: 'canyon-run',
+    name: 'Canyon Run',
+    blurb: 'Down into the Rock Canyon. Narrow, twisty, walls on both sides.',
+    run: 'canyon',
+    r0: 300,
+    length: 1900,
+    spacing: 55,
+    width: 7,
+    sway: 2.5,
+    airGates: true,
+    seed: 41,
+    medals: null,
+  },
+  {
     id: 'full-send',
     name: 'Full Send',
-    blurb: 'The whole mountain. Narrow gates, big jumps, no mercy.',
+    blurb: 'Summit to the valley floor down the Big Bowl. Narrow gates, big jumps.',
+    run: 'bowl',
+    r0: SUMMIT_PAD + 6,
     length: 3000,
     spacing: 48,
     width: 7.5,
@@ -70,55 +93,57 @@ const MEDALS = {
   'first-tracks': [37, 42, 52],
   'pine-slalom': [68, 77, 92],
   'kicker-alley': [90, 100, 120],
+  'canyon-run': [100, 112, 135],
   'full-send': [160, 178, 205],
 };
 for (const c of COURSES) c.medals = MEDALS[c.id];
 
-// Unit vectors along the run at depth z: t points downhill, n to the skier's right.
-function frame(z) {
-  const s = pathSlope(z);
-  const len = Math.hypot(s, 1);
-  return { tx: -s / len, tz: -1 / len, nx: 1 / len, nz: -s / len };
-}
-
 export function buildCourse(def) {
   const rand = mulberry32(def.seed);
+  const run = RUN_BY_ID[def.run];
+  const r0 = def.r0;
+  const rEnd = r0 + def.length;
   const gates = [];
-  const finishZ = -def.length;
-  const kicks = def.airGates ? kickerZs(-40, finishZ + 60) : [];
-  const nearKicker = (z) => kickerZs(z + 30, z - 30).length > 0;
+  const feats = featuresOnRun(def.run, r0 + 30, rEnd - 50);
+  const nearFeature = (r) => featuresOnRun(def.run, r - 35, r + 35).length > 0;
 
   let side = rand() < 0.5 ? -1 : 1;
-  let z = -60;
+  let r = r0 + 60;
   const candidates = [];
-  while (z > finishZ + 50) {
-    candidates.push(z);
-    z -= def.spacing * (0.85 + rand() * 0.3);
+  while (r < rEnd - 50) {
+    candidates.push(r);
+    r += def.spacing * (0.85 + rand() * 0.3);
   }
-  for (const gz of candidates) {
-    if (nearKicker(gz)) continue; // keep kickers clear; air gates go there instead
+  for (const gr of candidates) {
+    if (nearFeature(gr)) continue; // keep jumps clear; air gates go there instead
     const off = side * def.sway * (0.55 + 0.45 * rand());
-    gates.push(makeGate(gz, off, def.width, 'turn', side));
+    gates.push(makeGate(run, gr, off, def.width, 'turn', side));
     side = -side;
   }
-  for (const kz of kicks) gates.push(makeGate(kz - 9, 0, Math.max(def.width, 8), 'air', 0));
-  gates.sort((a, b) => b.z - a.z);
+  if (def.airGates) {
+    for (const k of feats) gates.push(makeGate(run, k.r - k.gateS, 0, Math.max(def.width, 2 * k.halfW + 1), 'air', 0));
+  }
+  gates.sort((a, b) => a.r - b.r);
   gates.forEach((g, i) => { g.index = i; });
 
   return {
     def,
+    run,
+    r0,
     gates,
-    start: makeGate(-4, 0, 14, 'start', 0),
-    finish: makeGate(finishZ, 0, 22, 'finish', 0),
+    start: makeGate(run, r0 + 4, 0, 14, 'start', 0),
+    finish: makeGate(run, rEnd, 0, 22, 'finish', 0),
+    // where the skier stands before the countdown
+    spawn: (() => { const f = runFrame(run, r0); return { x: f.x, z: f.z, yaw: Math.atan2(-f.tx, -f.tz) }; })(),
     length: def.length,
   };
 }
 
-function makeGate(z, offset, width, kind, side) {
-  const f = frame(z);
-  const cx = pathX(z) + f.nx * offset;
-  const cz = z + f.nz * offset;
-  return { x: cx, z: cz, ...f, half: width / 2, kind, side, state: 'open' };
+// Gate across the run at distance r, shifted sideways by `offset` metres.
+// (tx, tz) points downhill along the run, (nx, nz) to the skier's right.
+function makeGate(run, r, offset, width, kind, side) {
+  const f = runFrame(run, r);
+  return { x: f.x + f.nx * offset, z: f.z + f.nz * offset, r, tx: f.tx, tz: f.tz, nx: f.nx, nz: f.nz, half: width / 2, kind, side, state: 'open' };
 }
 
 // Signed distance past the gate line (positive = downhill of it) and lateral offset.
