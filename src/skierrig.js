@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DIM, buildSkierModel } from './skiermodel.js';
+import { DIM, LOOKS, buildSkierModel, createClothMaterial } from './skiermodel.js';
 import { heightAt, normalAt } from './terrain.js';
 
 // Procedural animation for the skier model, driven by the physics state:
@@ -69,6 +69,8 @@ function frameFrom(up, right, out) {
 const qEuler = (x, y, z, order = 'XYZ', out = new THREE.Quaternion()) => out.setFromEuler(_e.set(x, y, z, order));
 
 // Grabs: which hand reaches which ski, where (foot space), and how the skis tilt.
+const LOOK_KEY = 'powderline.look';
+
 const GRABS = {
   Mute: { hand: -1, side: 1, pt: [-0.07, -0.085, -0.18], pitch: 0.18 },
   Safety: { hand: 1, side: 1, pt: [0.08, -0.085, 0.04], pitch: 0.2 },
@@ -86,8 +88,13 @@ export class SkierRig {
   constructor(skier) {
     this.skier = skier;
     this.root = skier.root;
-    const { meshes } = buildSkierModel(this.root);
-    this.m = meshes;
+    this.cloth = createClothMaterial();
+    let saved = 'black';
+    try { saved = localStorage.getItem(LOOK_KEY) || 'black'; } catch { /* private mode */ }
+    this.look = LOOKS[saved] ? saved : 'black';
+    this.m = buildSkierModel(this.root, this.look, this.cloth).meshes;
+    this._prevVel = new THREE.Vector3();
+    this._lag = new THREE.Vector3();
     this.J = {};
     for (const k of JOINTS) this.J[k] = new THREE.Vector3();
     this.Q = { pelvis: new THREE.Quaternion(), chest: new THREE.Quaternion(), head: new THREE.Quaternion(), footL: new THREE.Quaternion(), footR: new THREE.Quaternion() };
@@ -103,12 +110,53 @@ export class SkierRig {
     });
   }
 
+  // Switch outfit (keeps the current pose). Returns the new look's name.
+  setLook(name) {
+    if (!LOOKS[name]) return this.look;
+    for (const k in this.m) {
+      const mesh = this.m[k];
+      this.root.remove(mesh);
+      mesh.geometry.dispose();
+      for (const c of mesh.children) c.geometry?.dispose();
+    }
+    this.look = name;
+    this.m = buildSkierModel(this.root, name, this.cloth).meshes;
+    try { localStorage.setItem(LOOK_KEY, name); } catch { /* private mode */ }
+    if (this.ragdoll) this.applyRagdoll(); else this.applyPose();
+    return name;
+  }
+
+  nextLook() {
+    const names = Object.keys(LOOKS);
+    return this.setLook(names[(names.indexOf(this.look) + 1) % names.length]);
+  }
+
+  // Airflow over the clothes: relative wind from moving + lag from accelerating + a breeze.
+  updateWind(dt) {
+    const s = this.skier;
+    const u = this.cloth.userData.cloth;
+    u.uTime.value += dt;
+    const v = s.velocity;
+    if (dt > 0) {
+      _t.subVectors(v, this._prevVel).multiplyScalar(1 / dt);
+      if (_t.lengthSq() > 2500) _t.setLength(50);
+      this._lag.lerp(_t.multiplyScalar(-0.0022), 1 - Math.exp(-6 * dt));
+    }
+    this._prevVel.copy(v);
+    const w = u.uWind.value.copy(v).multiplyScalar(-0.0032).add(this._lag);
+    w.x += 0.008 * Math.sin(u.uTime.value * 0.7);
+    w.z += 0.006;
+    if (w.length() > 0.1) w.setLength(0.1);
+    u.uGust.value = Math.min(1, 0.12 + s.speed / 24);
+  }
+
   reset() {
     this.ragdoll = null;
     Object.assign(this.st, { air: 0, grab: 0, flipW: 0, spinW: 0, comp: 0, compV: 0, pop: 0, plant: 0, twist: 0, sw: 0 });
   }
 
   update(dt, controls) {
+    this.updateWind(dt);
     if (this.ragdoll) {
       this.stepRagdoll(dt);
       this.applyRagdoll();

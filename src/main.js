@@ -5,6 +5,7 @@ import * as world from './world.js';
 import { runAt, summitSpawn, RUNS, WORLD_EDGE } from './world.js';
 import { createLandmarks } from './landmarks.js';
 import { Skier } from './skier.js';
+import { LOOKS } from './skiermodel.js';
 import { ChaseCamera } from './camera.js';
 import { controls, initControls, haptic } from './controls.js';
 import { AdaptiveQuality, FrameLimiter, MODES } from './quality.js';
@@ -101,6 +102,15 @@ function toSummit() {
   hud.flash('Summit', 1.4);
 }
 window.addEventListener('keydown', (e) => { if (e.code === 'KeyT' && !e.repeat) toSummit(); });
+
+// Camera angles (C or the camera button) and outfits (start screen).
+const nextCamera = () => hud.flash(chase.nextMode(), 1.2);
+window.addEventListener('keydown', (e) => { if (e.code === 'KeyC' && !e.repeat) nextCamera(); });
+document.getElementById('t-cam')?.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); nextCamera(); });
+const lookBtn = document.getElementById('look');
+const lookLabel = () => { if (lookBtn) lookBtn.textContent = `Outfit: ${LOOKS[skier.rig.look].label}`; };
+lookLabel();
+lookBtn?.addEventListener('click', () => { skier.rig.nextLook(); lookLabel(); });
 document.getElementById('t-summit')?.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); toSummit(); });
 const _where = {};
 let whereT = 0;
@@ -192,6 +202,7 @@ export function frame(dt) {
 }
 game.frame = frame;
 game.snapCamera = () => chase.snap();
+game.chase = chase;
 game.start = (i = 0) => raceUI.onPlay(i);
 game.freeRide = freeRide;
 
