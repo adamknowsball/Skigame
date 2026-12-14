@@ -17,6 +17,7 @@ import { CourseView } from './gates.js';
 import { Race } from './race.js';
 import { RaceUI } from './raceui.js';
 import { PostFX } from './postfx.js';
+import { createContactShadow } from './contact.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -24,7 +25,7 @@ const renderer = createRenderer(canvas, quality);
 const scene = new THREE.Scene();
 const sky = createSky(scene, quality, renderer);
 const lights = createLights(scene, quality);
-const backdrop = createBackdrop(scene);
+const backdrop = createBackdrop(scene, quality);
 const adaptive = new AdaptiveQuality({ renderer, scene, lights, quality });
 
 const terrain = new Terrain(scene, quality);
@@ -37,6 +38,7 @@ adaptive.onChange(() => { post.setQuality(quality); post.setSize(); sky.setFar(q
 initControls(canvas);
 const trails = new SnowTrails(renderer, scene, skier, quality);
 const powder = new PowderSpray(scene, skier, quality);
+const contact = createContactShadow(scene, renderer, skier, trails);
 adaptive.onChange(() => powder.setQuality(quality));
 
 skier.reset();
@@ -185,6 +187,7 @@ export function frame(dt) {
   backdrop.follow(chase.camera);
   sky.follow(chase.camera, dt);
   hud.update(dt, skier);
+  contact.update();
   post.render(dt);
 }
 game.frame = frame;

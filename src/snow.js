@@ -138,6 +138,9 @@ float trailHeight(vec4 t) {
 
 const VERT_PARS = /* glsl */ `
 varying vec3 vSnowWorld;
+#ifdef ROCK_SLOPES
+varying vec3 vSnowN;
+#endif
 ${TRAIL_PARS}
 #ifdef SNOW_PATCH
 uniform vec2 patchOrigin;
@@ -162,8 +165,56 @@ vec4 coarseSample(vec2 local) {
 #endif
 `;
 
+// ---- procedural rock (shared by createRockMaterial and rockSlopes snow) ----
+// World-space 3D noise, so it needs no UVs and never stretches on cliffs.
+// Layered strata, mottled grey-brown stone and thin dark cracks; the height
+// it returns drives a screen-space bump (no extra texture fetches).
+const ROCK_GLSL = /* glsl */ `
+float rHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float rNoise(vec3 x) {
+  vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(rHash(i), rHash(i + vec3(1, 0, 0)), f.x), mix(rHash(i + vec3(0, 1, 0)), rHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(rHash(i + vec3(0, 0, 1)), rHash(i + vec3(1, 0, 1)), f.x), mix(rHash(i + vec3(0, 1, 1)), rHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float rFbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * rNoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+// pw: world size of one pixel at p (length(fwidth(p))), passed in so this can
+// be called inside branches
+vec3 rockAlbedo(vec3 p, float pw, out float h) {
+  float n = rFbm(p * 0.7);
+  float strata = sin(p.y * 2.4 + n * 7.0) * 0.5 + 0.5;
+  float far = smoothstep(0.15, 0.6, pw * 9.0);
+  float crack = (1.0 - smoothstep(0.0, 0.035, abs(rNoise(p * 1.3 + n) - 0.5))) * (1.0 - smoothstep(0.02, 0.08, pw));
+  // fine grain fades out with distance instead of turning into speckle
+  float fine = mix(rNoise(p * 9.0), 0.5, far);
+  h = n * 0.8 + strata * 0.25 + fine * 0.08 - crack * 0.35;
+  vec3 c = mix(vec3(0.07, 0.068, 0.066), vec3(0.22, 0.205, 0.19), smoothstep(0.25, 0.75, n));
+  c = mix(c, vec3(0.27, 0.24, 0.2), strata * 0.3);
+  c *= (1.0 - crack * 0.55) * (0.9 + fine * 0.2);
+  return c;
+}
+// screen-space bump (as three's bumpmap chunk), view space
+vec3 rockBump(vec3 surfPos, vec3 surfNorm, float h, float strength, float faceDir) {
+  vec3 vSigmaX = normalize(dFdx(surfPos)); vec3 vSigmaY = normalize(dFdy(surfPos));
+  vec3 vN = surfNorm;
+  vec3 R1 = cross(vSigmaY, vN); vec3 R2 = cross(vN, vSigmaX);
+  float fDet = dot(vSigmaX, R1) * faceDir;
+  vec2 dH = vec2(dFdx(h), dFdy(h)) * strength;
+  vec3 vGrad = sign(fDet) * (dH.x * R1 + dH.y * R2);
+  return normalize(abs(fDet) * surfNorm - vGrad);
+}
+// how much snow settles on a surface with this world normal
+float rockSnow(vec3 p, vec3 n, float lo, float hi) {
+  float e = (rNoise(p * 0.9) - 0.5) * 0.14 + (rNoise(p * 3.7) - 0.5) * 0.06;
+  return smoothstep(lo, hi, n.y + e);
+}
+`;
+
 const FRAG_PARS = /* glsl */ `
 varying vec3 vSnowWorld;
+#ifdef ROCK_SLOPES
+varying vec3 vSnowN;
+${ROCK_GLSL}
+#endif
 ${TRAIL_PARS}
 uniform vec2 holeMin;
 uniform vec2 holeMax;
@@ -209,20 +260,32 @@ vec4 sTrail = texture2D(trailMap, sUv) * sFade;
 float sCav = clamp(sTrail.r * 1.2 - sTrail.g * 0.3, 0.0, 1.0);
 diffuseColor.rgb *= mix(vec3(1.0), vec3(0.74, 0.82, 0.94), sCav * 0.75);
 diffuseColor.rgb *= 1.0 - sTrail.b * 0.07;
+float sRock = 0.0;
+float sRockH = 0.0;
+#ifdef ROCK_SLOPES
+{
+  // steep faces (over ~40 degrees) shed their snow and show the rock
+  vec3 rp = vSnowWorld * 0.5;
+  float rPw = length(fwidth(rp));
+  sRock = (1.0 - rockSnow(rp, normalize(vSnowN), 0.68, 0.74)) * (1.0 - sTrail.r);
+  // only pay for the rock where there is some (no derivatives in here)
+  if (sRock > 0.0) {
+    vec3 rc = rockAlbedo(rp, rPw, sRockH);
+    diffuseColor.rgb = mix(diffuseColor.rgb, rc, sRock);
+  }
+}
+#endif
 `;
 
 const FRAG_ROUGHNESS = /* glsl */ `
 #include <roughnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.5, sTrail.b * 0.6);
+roughnessFactor = mix(roughnessFactor, 0.9, sRock);
 `;
 
 const FRAG_NORMAL = /* glsl */ `
-vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-vec3 mapN2 = texture2D( normalMap, vNormalMapUv * 0.21 + 0.37 ).xyz * 2.0 - 1.0;
-// packed snow in the tracks is smoother than the fluffy powder around it
-mapN.xy = (mapN.xy + mapN2.xy * 0.8) * normalScale * (1.0 - 0.6 * sTrail.b);
-normal = normalize( tbn * mapN );
 // track relief from the trail heightfield (world-space gradient)
+vec2 sGrad = vec2(0.0);
 if (sFade > 0.0) {
   vec2 dx = vec2(trailTexel / trailSize, 0.0);
   vec2 dz = vec2(0.0, trailTexel / trailSize);
@@ -230,11 +293,23 @@ if (sFade > 0.0) {
   float hR = trailHeight(texture2D(trailMap, sUv + dx));
   float hD = trailHeight(texture2D(trailMap, sUv - dz));
   float hU = trailHeight(texture2D(trailMap, sUv + dz));
-  vec2 grad = vec2(hR - hL, hU - hD) / (2.0 * trailTexel) * sFade;
-  grad = clamp(grad, -2.5, 2.5);
+  sGrad = clamp(vec2(hR - hL, hU - hD) / (2.0 * trailTexel) * sFade, -2.5, 2.5);
+}
+vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+vec3 mapN2 = texture2D( normalMap, vNormalMapUv * 0.21 + 0.37 ).xyz * 2.0 - 1.0;
+// packed snow in the tracks is smoother than the fluffy powder around it.
+// The grain is mapped flat from above, so on steep groove walls it would
+// stretch into streaks: fade it out there.
+float sSteep = smoothstep(0.35, 1.4, length(sGrad));
+mapN.xy = (mapN.xy + mapN2.xy * 0.8) * normalScale * (1.0 - 0.6 * sTrail.b) * (1.0 - 0.85 * sSteep);
+normal = normalize( tbn * mapN );
+#ifdef ROCK_SLOPES
+normal = rockBump(-vViewPosition, normal, sRockH, 1.6 * sRock, faceDirection);
+#endif
+{
   vec3 vx = mat3(viewMatrix) * vec3(1.0, 0.0, 0.0);
   vec3 vz = mat3(viewMatrix) * vec3(0.0, 0.0, 1.0);
-  normal = normalize(normal - (grad.x * vx + grad.y * vz));
+  normal = normalize(normal - (sGrad.x * vx + sGrad.y * vz));
 }
 `;
 
@@ -243,7 +318,7 @@ const FRAG_SPARKLE = /* glsl */ `
 {
   vec3 sV = normalize(cameraPosition - vSnowWorld);
   float sLit = smoothstep(0.05, 0.45, dot(reflectedLight.directDiffuse, vec3(0.333)));
-  float sg = snowGlints(vSnowWorld, sV, sunDir) * sLit * sparkle * (1.0 - sTrail.b * 0.7);
+  float sg = snowGlints(vSnowWorld, sV, sunDir) * sLit * sparkle * (1.0 - sTrail.b * 0.7) * (1.0 - sRock);
   reflectedLight.directSpecular += vec3(1.0, 0.97, 0.92) * sg * 6.0;
   // soft light scattering inside the powder: lifts the shaded side a little
   float sWrap = clamp(dot(normalize(vNormal), normalize(mat3(viewMatrix) * sunDir)) * 0.5 + 0.5, 0.0, 1.0);
@@ -256,8 +331,10 @@ const FRAG_SPARKLE = /* glsl */ `
  *  hole:  cut the coarse terrain away where the deformable patch is drawn
  *  patch: the deformable patch itself (vertices follow the coarse surface,
  *         then sink into the tracks)
+ *  rockSlopes: faces steeper than ~40 degrees show procedural rock (default on;
+ *         snow pixels only pay for the snow/rock test)
  */
-export function createSnowMaterial({ hole = false, patch = false } = {}) {
+export function createSnowMaterial({ hole = false, patch = false, rockSlopes = true } = {}) {
   grainMap ||= makeGrainNormalMap();
   const mat = new THREE.MeshStandardMaterial({
     color: 0xf3f7fc,
@@ -269,7 +346,8 @@ export function createSnowMaterial({ hole = false, patch = false } = {}) {
   mat.defines = {};
   if (hole) mat.defines.SNOW_HOLE = '';
   if (patch) mat.defines.SNOW_PATCH = '';
-  mat.customProgramCacheKey = () => `snow-${hole}-${patch}`;
+  if (rockSlopes) mat.defines.ROCK_SLOPES = '';
+  mat.customProgramCacheKey = () => `snow-${hole}-${patch}-${rockSlopes}`;
 
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, snowUniforms);
@@ -284,7 +362,7 @@ export function createSnowMaterial({ hole = false, patch = false } = {}) {
         vec2 pUv = trailUv(pWorld);
         // box-filter over one vertex spacing: grooves narrower than the
         // mesh would otherwise alias into a sawtooth
-        vec2 pd = vec2(patchSpacing * 0.5 / trailSize);
+        vec2 pd = vec2(patchSpacing * 0.75 / trailSize);
         vec4 pt = 0.25 * (textureLod(trailMap, pUv + vec2(-pd.x, -pd.y), 0.0) + textureLod(trailMap, pUv + vec2(pd.x, -pd.y), 0.0)
                         + textureLod(trailMap, pUv + vec2(-pd.x, pd.y), 0.0) + textureLod(trailMap, pUv + vec2(pd.x, pd.y), 0.0));
         pt *= trailFade(pUv);
@@ -298,6 +376,9 @@ export function createSnowMaterial({ hole = false, patch = false } = {}) {
     vs = vs.replace('#include <project_vertex>', /* glsl */ `
       #include <project_vertex>
       vSnowWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+      #ifdef ROCK_SLOPES
+      vSnowN = normalize(mat3(modelMatrix) * objectNormal);
+      #endif
       vNormalMapUv = vSnowWorld.xz * 0.25;
     `);
     shader.vertexShader = vs;
@@ -314,6 +395,59 @@ export function createSnowMaterial({ hole = false, patch = false } = {}) {
     fs = fs.replace('#include <roughnessmap_fragment>', FRAG_ROUGHNESS);
     fs = fs.replace('#include <normal_fragment_maps>', FRAG_NORMAL);
     fs = fs.replace('#include <lights_fragment_end>', FRAG_SPARKLE);
+    shader.fragmentShader = fs;
+  };
+  return mat;
+}
+
+/**
+ * Procedural rock for cliffs, canyon walls, outcrops and boulders.
+ * Works on any geometry with normals (no UVs needed), including InstancedMesh.
+ *  snow:  let snow settle on upward-facing parts (default true)
+ *  scale: size of the rock features (1 = ~2 m strata, cracks every few metres)
+ *  tint:  multiplies the stone colour (e.g. warmer canyon rock)
+ */
+export function createRockMaterial({ snow = true, scale = 1, tint = 0xffffff } = {}) {
+  const mat = new THREE.MeshStandardMaterial({ color: tint, roughness: 0.88, metalness: 0 });
+  mat.defines = { ROCK_SCALE: (0.5 / scale).toFixed(4) };
+  if (snow) mat.defines.ROCK_SNOW = '';
+  mat.customProgramCacheKey = () => `rock-${snow}-${scale}`;
+  mat.onBeforeCompile = (shader) => {
+    let vs = shader.vertexShader;
+    vs = vs.replace('#include <common>', '#include <common>\nvarying vec3 vRockWorld;\nvarying vec3 vRockN;');
+    vs = vs.replace('#include <project_vertex>', /* glsl */ `
+      #include <project_vertex>
+      {
+        vec4 rw = vec4(transformed, 1.0);
+        vec3 rn = objectNormal;
+        #ifdef USE_INSTANCING
+        rw = instanceMatrix * rw;
+        rn = mat3(instanceMatrix) * rn;
+        #endif
+        vRockWorld = (modelMatrix * rw).xyz;
+        vRockN = normalize(mat3(modelMatrix) * rn);
+      }
+    `);
+    shader.vertexShader = vs;
+    let fs = shader.fragmentShader;
+    fs = fs.replace('#include <common>', '#include <common>\nvarying vec3 vRockWorld;\nvarying vec3 vRockN;\n' + ROCK_GLSL);
+    fs = fs.replace('#include <color_fragment>', /* glsl */ `
+      #include <color_fragment>
+      vec3 rP = vRockWorld * ROCK_SCALE;
+      float rH;
+      vec3 rC = rockAlbedo(rP, length(fwidth(rP)), rH);
+      float rS = 0.0;
+      #ifdef ROCK_SNOW
+      // snow on ledges and tops, thinning out on steeper parts
+      rS = rockSnow(rP, normalize(vRockN), 0.55, 0.72);
+      #endif
+      diffuseColor.rgb *= mix(rC, vec3(0.92, 0.95, 0.99), rS);
+    `);
+    fs = fs.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.8, rS);');
+    fs = fs.replace('#include <normal_fragment_maps>', /* glsl */ `
+      #include <normal_fragment_maps>
+      normal = rockBump(-vViewPosition, normal, rH, 2.2 * (1.0 - rS * 0.85), faceDirection);
+    `);
     shader.fragmentShader = fs;
   };
   return mat;
