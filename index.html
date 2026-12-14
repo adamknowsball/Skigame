@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Powder Line</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="stat"><span id="speed">0</span><small>km/h</small></div>
+    <div class="stat"><span id="dist">0</span><small>m</small></div>
+    <div class="stat"><span id="air">0.0</span><small>s air</small></div>
+  </div>
+  <div id="msg"></div>
+  <div id="start">
+    <h1>Powder Line</h1>
+    <p class="pc">A / D or ← / → to carve · W tuck · S brake · Space jump · R restart</p>
+    <p class="touch">Drag left / right to carve · buttons to tuck, brake and jump</p>
+    <button id="go">Drop in</button>
+  </div>
+  <div id="touch-ui">
+    <button id="t-brake">Brake</button>
+    <button id="t-tuck">Tuck</button>
+    <button id="t-jump">Jump</button>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
