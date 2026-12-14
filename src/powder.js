@@ -25,6 +25,9 @@ void main() {
   gl_Position = projectionMatrix * mv;
   // tiny sprites flicker; fade them instead of letting them alias
   vAlpha = aAlpha * smoothstep(0.6, 2.5, gl_PointSize);
+  // with the camera right behind the skier, sprites at the lens read as big
+  // discs: fade them out close up
+  vAlpha *= smoothstep(0.6, 2.2, -mv.z);
   vKind = aKind;
 }`;
 
@@ -46,7 +49,7 @@ void main() {
   // backlit powder glows: fine snow scatters sunlight forwards, towards the camera
   float fwd = pow(max(-sunView.z, 0.0), 3.0) * (vKind > 0.5 ? 1.1 : 0.6);
   col += litColor * fwd;
-  float soft = vKind > 0.5 ? pow(1.0 - r2, 1.6) : smoothstep(1.0, 0.35, r2);
+  float soft = vKind > 0.5 ? pow(1.0 - r2, 2.0) : smoothstep(1.0, 0.1, r2);
   gl_FragColor = vec4(col, vAlpha * soft);
 }`;
 
