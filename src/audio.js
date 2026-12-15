@@ -12,6 +12,22 @@
 // tap or key press. M (or the sound button) mutes; the choice is saved.
 
 const MUTE_KEY = 'powderline.muted';
+const UNLOCK_EVENTS = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown'];
+
+// A short silent WAV. Playing it from an <audio> element during a tap moves
+// iOS onto the media audio channel, so the game is heard even with the
+// ringer switch on silent (Web Audio alone follows the ringer switch).
+function silentWav() {
+  const n = 800, rate = 8000;
+  const b = new Uint8Array(44 + n);
+  const v = new DataView(b.buffer);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  str(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
 
 function noiseBuffer(ctx, seconds, colour) {
   const n = Math.floor(ctx.sampleRate * seconds);
@@ -58,9 +74,16 @@ export class SkiAudio {
     this.powder = 0;
     this.listeners = [];
 
-    const unlock = () => this.start();
-    window.addEventListener('pointerdown', unlock, { capture: true });
-    window.addEventListener('keydown', unlock, { capture: true });
+    // iOS Safari only counts touchend / click as a user gesture (not
+    // pointerdown or touchstart), so listen for all of them and keep trying
+    // until the context is really running.
+    const unlock = () => {
+      this.start();
+      if (this.ctx?.state === 'running') {
+        for (const ev of UNLOCK_EVENTS) window.removeEventListener(ev, unlock, true);
+      }
+    };
+    for (const ev of UNLOCK_EVENTS) window.addEventListener(ev, unlock, true);
     window.addEventListener('keydown', (e) => { if (e.code === 'KeyM' && !e.repeat) this.toggleMute(); });
 
     skier.on('jump', () => this.pop());
@@ -69,10 +92,16 @@ export class SkiAudio {
   }
 
   start() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    this.unlockMedia();
+    if (this.ctx) { this.wake(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    const ctx = (this.ctx = new AC({ latencyHint: 'interactive' }));
+    // Safari 17+: play like media, not like a ringtone (ignores the silent switch)
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older browsers */ }
+    let ctx;
+    try { ctx = new AC({ latencyHint: 'interactive' }); } catch { ctx = new AC(); }
+    this.ctx = ctx;
+    this.wake();
     this.white = noiseBuffer(ctx, 2.0, 'white');
     this.pink = noiseBuffer(ctx, 3.0, 'pink');
     this.brown = noiseBuffer(ctx, 4.0, 'brown');
@@ -129,8 +158,38 @@ export class SkiAudio {
     }
     this.applyMute();
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) ctx.suspend(); else ctx.resume();
+      if (document.hidden) ctx.suspend(); else this.wake();
     });
+    // iOS 'interrupted' (a call, Siri, another app's audio): pick up again on the next tap
+    ctx.onstatechange = () => {
+      if (ctx.state !== 'running') for (const ev of UNLOCK_EVENTS) window.addEventListener(ev, () => this.start(), { capture: true, once: true });
+    };
+  }
+
+  // resume a suspended / interrupted context; on iOS this also needs a sound
+  // to be started inside the gesture, so play one silent sample
+  wake() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === 'running' || document.hidden) return;
+    ctx.resume?.().catch(() => {});
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, 22050);
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch { /* ignore */ }
+  }
+
+  unlockMedia() {
+    if (this.mediaUnlocked || !/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) || !('ontouchend' in document)) return;
+    this.mediaUnlocked = true;
+    try {
+      const el = (this.mediaEl = new Audio(silentWav()));
+      el.loop = true;
+      el.setAttribute('playsinline', '');
+      el.volume = 0.01;
+      el.play().catch(() => { this.mediaUnlocked = false; });
+    } catch { this.mediaUnlocked = false; }
   }
 
   // a looping noise source through a filter chain into its own gain
@@ -210,7 +269,8 @@ export class SkiAudio {
 
   update(dt) {
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx) return;
+    if (ctx.state !== 'running') { if (this.active) this.wake(); return; }
     const t = ctx.currentTime;
     const s = this.skier;
     const k = 0.06; // smoothing time constant (s)
@@ -230,10 +290,10 @@ export class SkiAudio {
     this.gust += (this.gustTarget - this.gust) * (1 - Math.exp(-dt * 0.8));
 
     // wind: always a faint mountain breeze, a roar at speed
-    const windAmt = 0.035 + 0.05 * this.gust + sp * sp * 0.75 + air * sp * 0.25;
+    const windAmt = 0.06 + 0.07 * this.gust + sp * sp * 0.75 + air * sp * 0.25;
     this.wind.gain.gain.setTargetAtTime(windAmt, t, 0.15);
-    this.wind.filters[0].frequency.setTargetAtTime(280 + speed * 22 + this.gust * 120, t, 0.2);
-    this.windHi.gain.gain.setTargetAtTime(0.012 + 0.02 * this.gust + sp * sp * 0.12, t, 0.15);
+    this.wind.filters[0].frequency.setTargetAtTime(380 + speed * 22 + this.gust * 160, t, 0.2);
+    this.windHi.gain.gain.setTargetAtTime(0.035 + 0.04 * this.gust + sp * sp * 0.2, t, 0.15);
     this.windHi.filters[0].frequency.setTargetAtTime(1300 + speed * 45, t, 0.2);
     if (this.windPan) this.windPan.pan.setTargetAtTime((this.gust - 0.5) * 0.6, t, 0.5);
 
@@ -241,7 +301,7 @@ export class SkiAudio {
     const powderTarget = (s.powderDrag || 0) > 0 ? 1 : 0;
     this.powder += (powderTarget - this.powder) * (1 - Math.exp(-dt * 4));
     const moving = clamp01(speed / 12);
-    const glide = onSnow * moving * (0.16 + 0.1 * sp) * (1 - 0.6 * this.powder);
+    const glide = onSnow * moving * (0.22 + 0.12 * sp) * (1 - 0.6 * this.powder);
     this.glide.gain.gain.setTargetAtTime(glide, t, k);
     this.glide.filters[1].frequency.setTargetAtTime(2200 + speed * 90, t, k);
 
