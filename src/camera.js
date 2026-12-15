@@ -69,7 +69,8 @@ export class ChaseCamera {
     this.crash += ((skier.crashed ? 1 : 0) - this.crash) * (1 - Math.exp(-2.5 * dt));
     const comp = Math.max(0, skier.rig?.st.comp || 0);
 
-    const mode = this.modeId;
+    // on a lift: watch the chair / cabin from behind and above, whatever the mode
+    const mode = skier.seated ? 'ride' : this.modeId;
     const head = skier.rig?.m?.head;
     if (head) head.visible = !(mode === 'pov' && !skier.crashed);
     if (mode === 'pov' && !skier.crashed) return this.updatePov(dt, skier, speedK);
@@ -79,6 +80,7 @@ export class ChaseCamera {
     let height = 0.95 + 0.15 * speedK + 0.35 * this.air - 0.25 * comp;
     let sideOff = 0;
     if (mode === 'far') { back = 6.2 + 2.0 * speedK; height = 2.6 + 0.6 * speedK; }
+    if (mode === 'ride') { back = 7.5; height = 3.2; sideOff = 2.2; }
     if (mode === 'side') { back = -0.6 - 0.8 * speedK; height = 1.0 + 0.3 * this.air; sideOff = 4.2 + 0.8 * speedK; }
     back += 2.5 * this.crash;
     height += 1.4 * this.crash;

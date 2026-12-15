@@ -13,6 +13,7 @@ npm run build    # static build in dist/
 - PC: A/D or ←/→ carve, W/↑ tuck, S/↓ brake, Space jump, R respawn
 - Touch: drag left/right anywhere to carve (a stick appears under your thumb), on-screen buttons for Tuck, Brake and Jump, pause and restart in the top-right corner
 - Esc / P or the corner button pauses; the game also pauses when you leave the tab
+- Free ride: stop at a lift's bottom station and press E (or the blue lift button) to ride up. On a chairlift Space / Jump drops you off; T or the summit button skips to the top
 
 ## Graphics quality
 
@@ -41,6 +42,9 @@ Add `?fps` to the URL to see frame rate, tier and resolution scale; `?quality=lo
 | `src/camera.js` | Chase camera |
 | `src/backdrop.js` | Distant mountain ring |
 | `src/hud.js` | Speed / distance / airtime HUD |
+| `src/places.js` | Lift lines (stations, towers, cable heights), village layout, clearings for trees/rocks, structure collisions |
+| `src/lifts.js` | Chairlift and gondola meshes, moving chairs/cabins, riding a lift |
+| `src/village.js` | Wooden alpine houses, chapel and hut (canvas texture atlas), one merged mesh per village |
 
 ## Hooks for other systems
 

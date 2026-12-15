@@ -24,7 +24,7 @@ export function createContactShadow(scene, renderer, skier, trails) {
   const up = new THREE.Vector3(0, 1, 0);
   return {
     update() {
-      mesh.visible = !renderer.shadowMap.enabled && !skier.crashed;
+      mesh.visible = !renderer.shadowMap.enabled && !skier.crashed && !skier.seated;
       if (!mesh.visible) return;
       const p = skier.position;
       const ground = heightAt(p.x, p.z) - (trails?.sink || 0);
