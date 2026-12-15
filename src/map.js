@@ -427,6 +427,19 @@ export class MountainMap {
       ctx.lineWidth = 1.2 * dpr;
       ctx.beginPath(); ctx.arc(x, y, 3 * dpr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
+    // online players: always shown, held on the rim when they're out of range
+    for (const r of this.remotes?.list || []) {
+      if (!(r.flags & 1)) continue;
+      const rp = r.position;
+      let [x, y] = toMini(rp.x, rp.z);
+      const dx = x - W / 2, dy = y - W / 2, dd = Math.hypot(dx, dy);
+      const edge = dd > R - 5 * dpr;
+      if (edge) { x = W / 2 + dx / dd * (R - 5 * dpr); y = W / 2 + dy / dd * (R - 5 * dpr); }
+      ctx.fillStyle = '#ff3b6b';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath(); ctx.arc(x, y, (edge ? 3 : 4) * dpr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
     const active = fr.active?.def;
     for (const d of CHALLENGES) {
       if (active && active !== d) continue;
@@ -575,6 +588,16 @@ export class MountainMap {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this._drawLabels(ctx);
     this._drawPlaces(ctx);
+    // online players, with their names
+    for (const r of this.remotes?.list || []) {
+      if (!(r.flags & 1)) continue;
+      const [x, y] = this.toScreen(r.position.x, r.position.z);
+      ctx.fillStyle = '#ff3b6b';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      this._label(ctx, r.name, x, y - 15, { size: 12, color: '#b0123f' });
+    }
     // you
     if (this.opts.race.mode !== 'menu') {
       const s = this.opts.skier;
