@@ -142,6 +142,8 @@ function liftLocal(l, x, z) {
 // ones by the other bottom stations, hamlets in the woods half way down and a
 // mountain hut by the top of the gondola. Gables face downhill.
 export const HOUSES = [];
+// One entry per village: { id, name, x, z (centre of its houses), houses: [] }
+export const VILLAGES = [];
 
 const _ra = {};
 function onRun(x, z, margin) {
@@ -167,8 +169,9 @@ const TYPES = {
   chapel: () => ({ w: 6.5, d: 12, floors: 1, chapel: true }),
 };
 
-function placeVillage(cx, cz, radius, list, seed) {
+function placeVillage(cx, cz, radius, list, seed, name, id) {
   const rand = mulberry32(seed);
+  const village = { id, name, x: cx, z: cz, houses: [] };
   for (const type of list) {
     for (let tries = 0; tries < 60; tries++) {
       const a = rand() * Math.PI * 2;
@@ -193,11 +196,21 @@ function placeVillage(cx, cz, radius, list, seed) {
         hi = Math.max(hi, g); lo = Math.min(lo, g);
       }
       if (hi - lo > 4.2) continue; // too steep to build
-      HOUSES.push({ type, x, z, rot, w, d, floors: T.floors, barn: !!T.barn, chapel: !!T.chapel, floorY: hi + 0.25, baseY: lo - 0.8, R, seed: Math.floor(rand() * 1e9) });
+      const house = { type, x, z, rot, w, d, floors: T.floors, barn: !!T.barn, chapel: !!T.chapel, floorY: hi + 0.25, baseY: lo - 0.8, R, seed: Math.floor(rand() * 1e9) };
+      HOUSES.push(house);
+      village.houses.push(house);
       break;
     }
   }
+  if (village.houses.length) {
+    village.x = village.houses.reduce((a, h) => a + h.x, 0) / village.houses.length;
+    village.z = village.houses.reduce((a, h) => a + h.z, 0) / village.houses.length;
+    VILLAGES.push(village);
+  }
 }
+
+const BASE_NAMES = { park: 'Park Base', canyon: 'Canyon Base', woods: 'Woods Base' };
+const HAMLET_NAMES = ['Larch Hollow', 'Fir Hamlet', 'Stonefield', 'Cedar Hamlet'];
 
 (function layoutVillages() {
   const g = LIFTS[0];
@@ -213,10 +226,10 @@ function placeVillage(cx, cz, radius, list, seed) {
     if (i === 0) {
       // the main village at the foot of the gondola, with a chapel and a big hotel
       const [vx, vz] = side(l, away * 110);
-      placeVillage(vx, vz, 120, ['chapel', 'hut', 'chalet', 'chalet', 'chalet', 'chalet', 'chalet', 'cabin', 'chalet', 'cabin', 'barn', 'chalet', 'cabin', 'barn', 'chalet', 'cabin'], 11);
+      placeVillage(vx, vz, 120, ['chapel', 'hut', 'chalet', 'chalet', 'chalet', 'chalet', 'chalet', 'cabin', 'chalet', 'cabin', 'barn', 'chalet', 'cabin', 'barn', 'chalet', 'cabin'], 11, 'Valley Village', 'valley');
     } else {
       const [vx, vz] = side(l, away * 75);
-      placeVillage(vx, vz, 75, ['chalet', 'chalet', 'cabin', 'chalet', 'barn', 'cabin', 'chalet'], 100 + i);
+      placeVillage(vx, vz, 75, ['chalet', 'chalet', 'cabin', 'chalet', 'barn', 'cabin', 'chalet'], 100 + i, BASE_NAMES[l.id] || `${l.name} base`, `base-${l.id}`);
     }
   });
   // hamlets half way down, between the runs
@@ -225,11 +238,11 @@ function placeVillage(cx, cz, radius, list, seed) {
     const a = ths[i], b = i + 1 < ths.length ? ths[i + 1] : ths[0] + Math.PI * 2;
     const mid = (a + b) / 2 + (i % 2 ? 0.08 : -0.08);
     const r = 2050 + i * 160;
-    placeVillage(Math.cos(mid) * r, Math.sin(mid) * r, 55, ['chalet', 'cabin', 'barn', 'cabin', 'chalet'], 200 + i);
+    placeVillage(Math.cos(mid) * r, Math.sin(mid) * r, 55, ['chalet', 'cabin', 'barn', 'cabin', 'chalet'], 200 + i, HAMLET_NAMES[i % HAMLET_NAMES.length], `hamlet-${i}`);
   }
   // mountain hut beside the top of the gondola
   const [hx, hz] = [g.x0 + g.tx * (g.L + 34) + g.nx * 26, g.z0 + g.tz * (g.L + 34) + g.nz * 26];
-  placeVillage(hx, hz, 25, ['hut'], 300);
+  placeVillage(hx, hz, 25, ['hut'], 300, 'Summit Hut', 'hut');
 })();
 
 // ---- clearings and collisions ----
