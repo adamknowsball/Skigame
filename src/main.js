@@ -1,3 +1,4 @@
+import { Online } from './online.js'; // first: its key guard must run before the game's key handlers
 import * as THREE from 'three';
 import { detectQuality, createRenderer, createLights, createSky } from './renderer.js';
 import { Terrain, heightAt } from './terrain.js';
@@ -110,6 +111,40 @@ freeride.on('result', ({ def, medal }) => {
   if (def.kind !== 'speed') retry = { def, until: performance.now() + 9000 };
 });
 freeride.on('start', () => { retry = null; });
+
+// Online: other players on the mountain (peer to peer, no server), race together.
+const online = new Online({
+  scene, trails, skier, race, hud, isTouch: controls.isTouch,
+  look: () => skier.rig.look,
+  enterFree: () => { if (!playing || race.mode !== 'free') freeRide(); else setPaused(false); },
+  joinRace: (course, startsIn, slot) => {
+    raceUI.hideResults();
+    enterPlay();
+    setPaused(false);
+    lifts.cancel(skier);
+    freeride.cancel(true);
+    frUI.toggle(false);
+    if (map.open) map.toggle(false);
+    race.startCourse(course);
+    // your own lane in the start gate
+    const h = race.course.spawn;
+    skier.home = { ...h, x: h.x + Math.cos(h.yaw) * slot, z: h.z - Math.sin(h.yaw) * slot };
+    skier.reset();
+    race.countdown = Math.max(1, startsIn / 1000);
+    race.goAt = performance.now() + race.countdown * 1000;
+    chase.snap();
+  },
+  onOpenChange: (open) => {
+    audio.setActive(!open && playing && !game.paused);
+    if (open) audio.update(0);
+  },
+});
+game.online = online;
+race.on('finish', (r) => online.finished(r));
+race.on('menu', () => online.endRace());
+race.on('free', () => online.endRace());
+document.getElementById('play-online')?.addEventListener('click', () => online.show(true));
+document.getElementById('online-pause')?.addEventListener('click', () => online.show(true));
 let playing = false;
 const startEl = document.getElementById('start');
 function enterPlay() {
@@ -244,6 +279,7 @@ const map = new MountainMap({
   },
 });
 game.map = map;
+map.remotes = online.remotes;
 function toggleMap() {
   if (game.paused) return;
   frUI.toggle(false);
@@ -294,7 +330,7 @@ document.getElementById('t-map')?.addEventListener('pointerdown', (e) => { e.pre
 document.getElementById('open-map')?.addEventListener('click', () => map.toggle(true));
 
 const raceUI = new RaceUI(race, {
-  onPlay: (i) => { enterPlay(); race.startCourse(i); chase.snap(); },
+  onPlay: (i) => { online.endRace(); enterPlay(); race.startCourse(i); chase.snap(); },
   onFree: freeRide,
   onMenu: showMenu,
 });
@@ -338,6 +374,11 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+const netState = (animate = true) => ({
+  skier, ctl: controls, playing, animate,
+  racing: !!online.together && race.active,
+});
+
 const timer = new THREE.Timer();
 timer.connect(document);
 export function frame(dt) {
@@ -372,6 +413,7 @@ export function frame(dt) {
   const free = playing && race.mode === 'free';
   if (free && !lifts.riding) { freeRideTick(dt); freeride.update(dt); }
   riders.update(dt, skier.position, chase.camera.position, free);
+  online.update(dt, netState());
   frView.update(dt, free || race.mode === 'menu', skier.position);
   frUI.update(free);
   lights.follow(skier.position, skier.velocity);
@@ -398,15 +440,21 @@ game.freeRide = freeRide;
 // On touch devices with 90-120 Hz screens, draw at 60 to save battery and heat.
 const limiter = new FrameLimiter(controls.isTouch);
 let lastDraw = 0;
+let mapNetT = 0;
 renderer.setAnimationLoop((t) => {
   if (controls.consumePause()) setPaused(!game.paused);
   if (!limiter.shouldDraw(t)) return;
   timer.update(t);
   const dt = timer.getDelta();
   map.bake(controls.isTouch ? 2 : 3);
-  if (map.open) { map.render(); lastDraw = 0; return; }
-  if (frUI.open) { lastDraw = 0; return; }
-  if (game.paused) { lastDraw = 0; return; }
+  // menus open: the game waits, but online players keep hearing from us
+  const waiting = map.open || frUI.open || game.paused || online.open;
+  if (waiting) online.update(Math.min(dt, 0.05), netState(false));
+  if (map.open) {
+    if (online.net.count && (mapNetT -= dt) <= 0) { mapNetT = 0.5; map._dirty = true; }
+    map.render(); lastDraw = 0; return;
+  }
+  if (waiting) { lastDraw = 0; return; }
   if (lastDraw) adaptive.sample((t - lastDraw) / 1000);
   lastDraw = t;
   frame(Math.min(dt, 0.05));

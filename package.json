@@ -18,7 +18,8 @@
   },
   "homepage": "https://github.com/adamknowsball/Skigame#readme",
   "dependencies": {
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "trystero": "^0.27.0"
   },
   "devDependencies": {
     "vite": "^8.4.3"

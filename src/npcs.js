@@ -49,14 +49,14 @@ export function autopilot(skier, ctl, run, lane, vmax, opts = {}) {
   return r;
 }
 
-function nameTag(name) {
+export function nameTag(name, bg = 'rgba(10,25,45,0.6)') {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 64;
   const g = c.getContext('2d');
   g.font = '800 34px system-ui, sans-serif';
   const w = Math.min(250, g.measureText(name).width + 32);
-  g.fillStyle = 'rgba(10,25,45,0.6)';
+  g.fillStyle = bg;
   g.beginPath();
   g.roundRect((256 - w) / 2, 8, w, 48, 24);
   g.fill();

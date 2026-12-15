@@ -37,11 +37,32 @@ warm horizon tint, twilight glow, stars and moon in the sky shader, haze colour 
 sun), environment map (re-baked when the sun moves), snow glints, powder colour, the distant range's light and
 baked shadows, lit village windows with glow sprites, exposure, bloom and the colour grade.
 
+## Online
+
+*Play online* on the start screen (or O, or *Online* in the pause menu). There is no game server: browsers find
+each other through public Nostr relays ([Trystero](https://github.com/dmotz/trystero), loaded only when you go
+online) and then send rider state straight to each other over WebRTC, 15 times a second. The relays only see an
+encrypted handshake.
+
+- *Ride the public mountain*: everyone who picks it shares one mountain (it spills into `mountain-2`... past 16 riders).
+- *Make a private room*: a 5-letter code and an invite link (`?room=CODE`) that joins straight away.
+- Other riders are full skiers (same body, animation, ragdoll and snow tracks as yours), played back 130 ms in the
+  past with Hermite interpolation, with name tags and pink dots on the minimap and trail map (`src/remote.js`).
+- *Race together*: pick a run in the panel; everyone in the room gets an invite and the countdown ends on the same
+  clock for all (each peer's clock offset is estimated from the state stream). Finish times are shared into a
+  results table (`src/online.js`).
+- No TURN relay is configured, so a few networks (strict mobile carrier or office NATs) can't connect directly;
+  the panel says so when it happens. A TURN server can be added in `src/net.js` (`turnConfig`).
+- Local test without the public relays: run a NIP-01 relay on your machine and open `?relay=ws://localhost:7777`.
+
 ## Layout
 
 | File | What it does |
 | --- | --- |
 | `src/main.js` | Wires everything up, owns the main loop (`frame(dt)`), exposes `window.game` |
+| `src/net.js` | Online connection (Trystero rooms over Nostr + WebRTC), state packet layout, clock offsets |
+| `src/remote.js` | Other online players: snapshot buffer, interpolation, a Skier per player |
+| `src/online.js` / `online.css` | Online panel, HUD chip, race invites, race-together results |
 | `src/renderer.js` | Renderer, lights, sky (with night layer), environment map |
 | `src/timeofday.js` | Time-of-day presets and day cycle: sun/moon path and per-elevation lighting table |
 | `src/quality.js` | Quality tiers, device guess, adaptive quality controller, 60 fps frame limiter |

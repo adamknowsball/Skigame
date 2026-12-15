@@ -89,6 +89,7 @@ export class Race {
     this.skier.reset();
     this.mode = 'countdown';
     this.countdown = 3;
+    this.goAt = 0;
     this.time = 0;
     this.next = 0;
     this.made = 0;
@@ -130,7 +131,9 @@ export class Race {
     if (this.course) this.view.update(dt, this.next);
     if (this.mode === 'countdown') {
       const before = Math.ceil(this.countdown);
-      this.countdown -= dt;
+      // online races start on the clock, not on frames, so everyone goes together
+      if (this.goAt) this.countdown = (this.goAt - performance.now()) / 1000;
+      else this.countdown -= dt;
       const now = Math.ceil(this.countdown);
       if (this.countdown <= 0) {
         this.mode = 'running';
