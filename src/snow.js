@@ -38,6 +38,10 @@ export const snowUniforms = {
   holeMax: { value: new THREE.Vector2(-1e9, -1e9) },
   sunDir: { value: new THREE.Vector3(0.45, 0.83, 0.3).normalize() },
   sparkle: { value: 1 },
+  // time of day (timeofday.js): colour of the ice glints and of the light
+  // scattered inside the powder on the shaded side
+  glintColor: { value: new THREE.Vector3(1.0, 0.97, 0.92) },
+  scatterColor: { value: new THREE.Vector3(0.55, 0.68, 0.85) },
   // deformable patch (only used by the patch material)
   patchOrigin: { value: new THREE.Vector2(0, 0) },
   patchSize: { value: 1 },
@@ -220,6 +224,8 @@ uniform vec2 holeMin;
 uniform vec2 holeMax;
 uniform vec3 sunDir;
 uniform float sparkle;
+uniform vec3 glintColor;
+uniform vec3 scatterColor;
 
 vec3 snowHash(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -319,10 +325,10 @@ const FRAG_SPARKLE = /* glsl */ `
   vec3 sV = normalize(cameraPosition - vSnowWorld);
   float sLit = smoothstep(0.05, 0.45, dot(reflectedLight.directDiffuse, vec3(0.333)));
   float sg = snowGlints(vSnowWorld, sV, sunDir) * sLit * sparkle * (1.0 - sTrail.b * 0.7) * (1.0 - sRock);
-  reflectedLight.directSpecular += vec3(1.0, 0.97, 0.92) * sg * 6.0;
+  reflectedLight.directSpecular += glintColor * sg * 6.0;
   // soft light scattering inside the powder: lifts the shaded side a little
   float sWrap = clamp(dot(normalize(vNormal), normalize(mat3(viewMatrix) * sunDir)) * 0.5 + 0.5, 0.0, 1.0);
-  reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.55, 0.68, 0.85) * 0.08 * sWrap;
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * scatterColor * 0.08 * sWrap;
 }
 `;
 

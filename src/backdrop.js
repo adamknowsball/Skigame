@@ -5,8 +5,8 @@ import { SUN_DIR, HAZE_COLOR } from './renderer.js';
 // Distant mountain range: a real 3D heightfield ring around the camera
 // (650 m .. 1750 m out), so the horizon has proper peaks, ridges and faces.
 //
-// It is far too big to light and shadow in real time on a phone, so the sun
-// never moves and everything slow is baked once per vertex at startup:
+// It is far too big to light and shadow in real time on a phone, so everything
+// slow is baked per vertex (the sun shadows again when the time of day moves it):
 //   - snow on gentle slopes, rock on steep faces and ridges
 //   - sun shadows cast by other peaks (a short ray-march on the height function)
 //   - ambient occlusion in valleys and gullies
@@ -37,6 +37,7 @@ uniform vec3 sunColor;
 uniform vec3 skyColor;
 uniform vec3 groundColor;
 uniform vec3 hazeColor;
+uniform vec3 hazeSun;
 uniform float hazeDensity;
 varying vec3 vN;
 varying vec3 vCol;
@@ -101,7 +102,7 @@ void main() {
   col += sunColor * 0.07 * pow(max(dot(reflect(-sunDir, nd), V), 0.0), 10.0) * vShade.x * (1.0 - rockAmt);
   // aerial perspective: distant faces fade into the haze, which brightens towards the sun
   float glow = pow(max(dot(-V, sunDir), 0.0), 6.0);
-  vec3 haze = hazeColor * (1.0 + 0.5 * glow);
+  vec3 haze = mix(hazeColor, hazeSun * 1.25, glow * 0.75);
   float f = 1.0 - exp(-dist * hazeDensity);
   col = mix(col, haze, clamp(f, 0.0, 0.92));
   gl_FragColor = vec4(col, 1.0);
@@ -185,9 +186,6 @@ export function createBackdrop(scene, quality = {}) {
   const rock = new THREE.Color(0.2, 0.19, 0.18);
   const rockDark = new THREE.Color(0.09, 0.085, 0.08);
   const c = new THREE.Color();
-  const sx = SUN_DIR.x, sy = SUN_DIR.y, sz = SUN_DIR.z;
-  const sh = Math.hypot(sx, sz);
-  const slopeRise = sy / sh; // metres up per metre towards the sun
   for (let v = 0; v < N; v++) {
     const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
     const ny = nrm[v * 3 + 1];
@@ -196,27 +194,37 @@ export function createBackdrop(scene, quality = {}) {
     const snowAmt = THREE.MathUtils.smoothstep(ny + n1, 0.6, 0.76);
     c.copy(rockDark).lerp(rock, noise(x * 0.01 + 3, z * 0.01) * 0.5 + 0.5).lerp(snow, snowAmt);
     col[v * 3] = c.r; col[v * 3 + 1] = c.g; col[v * 3 + 2] = c.b;
-    // sun visibility: march towards the sun across the heightfield
-    let vis = 1;
-    let d = 12;
-    for (let s = 0; s < 18; s++) {
-      const px = x + (sx / sh) * d, pz = z + (sz / sh) * d;
-      const ray = y + slopeRise * d;
-      const gap = ray - height(px, pz);
-      if (gap < 0) { vis = 0; break; }
-      vis = Math.min(vis, gap / (d * 0.08));
-      d *= 1.32;
-    }
     // ambient occlusion: how far below its surroundings the vertex sits
     let avg = 0;
     for (let k = 0; k < 4; k++) {
       const a = k * Math.PI * 0.5 + 0.4;
       avg += height(x + Math.cos(a) * 70, z + Math.sin(a) * 70);
     }
-    const ao = THREE.MathUtils.clamp(1 + (y - avg / 4) / 140, 0.45, 1.1);
-    shade[v * 2] = THREE.MathUtils.clamp(vis, 0, 1);
-    shade[v * 2 + 1] = ao;
+    shade[v * 2] = 1;
+    shade[v * 2 + 1] = THREE.MathUtils.clamp(1 + (y - avg / 4) / 140, 0.45, 1.1);
   }
+  // sun visibility: march towards the sun (or moon) across the heightfield.
+  // Done again whenever the light moves; in the day cycle a slice per frame.
+  const vis = new Float32Array(N);
+  function sunVis(v0, v1, d0) {
+    const sh = Math.max(Math.hypot(d0.x, d0.z), 1e-3);
+    const ux = d0.x / sh, uz = d0.z / sh;
+    const slopeRise = Math.max(d0.y, 0.005) / sh; // metres up per metre towards the sun
+    for (let v = v0; v < v1; v++) {
+      const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+      let vi = 1;
+      let d = 12;
+      for (let s = 0; s < 18; s++) {
+        const gap = y + slopeRise * d - height(x + ux * d, z + uz * d);
+        if (gap < 0) { vi = 0; break; }
+        vi = Math.min(vi, gap / (d * 0.08));
+        d *= 1.32;
+      }
+      vis[v] = THREE.MathUtils.clamp(vi, 0, 1);
+    }
+  }
+  sunVis(0, N, SUN_DIR);
+  for (let v = 0; v < N; v++) shade[v * 2] = vis[v];
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aShade', new THREE.BufferAttribute(shade, 2));
   g.computeBoundingSphere();
@@ -233,6 +241,7 @@ export function createBackdrop(scene, quality = {}) {
       skyColor: { value: new THREE.Color(0.36, 0.45, 0.66) },
       groundColor: { value: new THREE.Color(0.32, 0.34, 0.38) },
       hazeColor: { value: HAZE_COLOR.clone() },
+      hazeSun: { value: new THREE.Color(0.8, 0.8, 0.8) },
       hazeDensity: { value: 0.00034 },
     },
   });
@@ -240,8 +249,42 @@ export function createBackdrop(scene, quality = {}) {
   mesh.frustumCulled = false;
   mesh.renderOrder = -0.5; // after the sky, before everything else
   scene.add(mesh);
+  const aShade = g.attributes.aShade;
+  const u = mat.uniforms;
+  // re-bake of the sun shadows in progress (day cycle): a slice per frame
+  let job = null;
+  const SLICE = low ? 1200 : 2000;
+  const bakeDir = new THREE.Vector3();
+  function commit() {
+    for (let v = 0; v < N; v++) shade[v * 2] = vis[v];
+    aShade.needsUpdate = true;
+  }
   return {
     mesh,
-    follow(cam) { mesh.position.set(cam.position.x, cam.position.y - 120, cam.position.z); },
+    follow(cam) {
+      mesh.position.set(cam.position.x, cam.position.y - 120, cam.position.z);
+      if (job) {
+        const v1 = Math.min(N, job.v + SLICE);
+        sunVis(job.v, v1, bakeDir);
+        job.v = v1;
+        if (v1 >= N) { job = null; commit(); }
+      }
+    },
+    // light colours for a time of day (timeofday.js)
+    setLight(p, sunColor, sunIntensity) {
+      u.sunDir.value.copy(p.keyDir);
+      u.sunColor.value.copy(sunColor).multiplyScalar(sunIntensity * 0.456);
+      u.skyColor.value.setRGB(p.bdSky[0], p.bdSky[1], p.bdSky[2]);
+      u.groundColor.value.setRGB(p.bdGround[0], p.bdGround[1], p.bdGround[2]);
+      u.hazeColor.value.setRGB(p.haze[0], p.haze[1], p.haze[2]);
+      u.hazeSun.value.setRGB(p.hazeSun[0], p.hazeSun[1], p.hazeSun[2]);
+      u.hazeDensity.value = 0.00034 * p.fogMul;
+    },
+    // sun shadows cast by the range: now (a jump in time) or over a few frames
+    bakeSun(dir, now = false) {
+      bakeDir.copy(dir);
+      if (now) { job = null; sunVis(0, N, bakeDir); commit(); }
+      else job = { v: 0 };
+    },
   };
 }

@@ -10,6 +10,13 @@ import { mulberry32 } from './noise.js';
 
 const A = 1024; // atlas size (px)
 // atlas regions: [x, y, w, h] in canvas pixels
+// window centres (u along the tile, v up from its bottom) in the tiles that have them
+const WINDOWS = {
+  logwin: [[0.264, 0.53], [0.736, 0.53]],
+  logdoor: [[0.205, 0.55], [0.795, 0.55]],
+  plaster: [[0.5, 0.53]],
+};
+
 const R = {
   logwin: [0, 0, 512, 256],
   logdoor: [512, 0, 512, 256],
@@ -257,10 +264,19 @@ class Builder {
   // wall-like quad split into n tiles so the texture keeps its aspect
   tiled(a, U, V, reg, list) {
     const n = list ? list.length : Math.max(1, Math.min(12, Math.round(len(U) / len(V) / (R[reg][2] / R[reg][3]))));
+    const out = norm(cross(U, V));
     for (let i = 0; i < n; i++) {
       const p0 = add(a, mul(U, i / n));
       const p1 = add(a, mul(U, (i + 1) / n));
-      this.quad(p0, p1, add(p1, V), add(p0, V), list ? list[i] : reg);
+      const r = list ? list[i] : reg;
+      this.quad(p0, p1, add(p1, V), add(p0, V), r);
+      // remember where the lit windows are (night glow)
+      if (this.glows && WINDOWS[r]) {
+        for (const [u, v] of WINDOWS[r]) {
+          const q = add(add(add(p0, mul(sub(p1, p0), u)), mul(V, v)), mul(out, 0.25));
+          this.glows.push(...this._v(q));
+        }
+      }
     }
   }
   // axis-aligned box, every side tiled with reg (top optional)
@@ -405,8 +421,44 @@ function buildHouse(B, h) {
   }
 }
 
+// Night: the windows' emissive goes up (bloom catches it on medium/high) and a
+// soft warm glow sprite sits in front of each window, so villages read as
+// clusters of light across the valley even on phones without bloom.
+const GLOW_VS = /* glsl */ `
+attribute float aSeed;
+uniform float pxScale;
+uniform float night;
+varying float vA;
+#include <fog_pars_vertex>
+void main() {
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  float d = -mvPosition.z;
+  // about 2.4 m across, never under 2.5 px so far villages still twinkle;
+  // up close the lit window itself is enough, so the glow fades out
+  gl_PointSize = clamp(2.4 * pxScale / max(d, 1.0), 2.5, 90.0);
+  vA = night * (0.55 + 0.45 * aSeed) * smoothstep(10.0, 35.0, d) * mix(1.0, 0.65, smoothstep(300.0, 1500.0, d));
+  #include <fog_vertex>
+}`;
+const GLOW_FS = /* glsl */ `
+varying float vA;
+#include <fog_pars_fragment>
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(c, c);
+  if (r2 > 1.0) discard;
+  float core = exp(-r2 * 9.0);
+  float halo = (1.0 - r2) * (1.0 - r2) * 0.35;
+  gl_FragColor = vec4(vec3(1.0, 0.62, 0.28) * (core * 2.2 + halo) * vA, 1.0);
+  #ifdef USE_FOG
+    float fogF = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth * 0.35 );
+    gl_FragColor.rgb *= 1.0 - fogF;
+  #endif
+}`;
+
 export function createVillages(scene) {
   const { tex, emi } = makeAtlas();
+  const glowPos = [];
   const mat = new THREE.MeshStandardMaterial({
     map: tex, emissiveMap: emi, emissive: new THREE.Color(1, 0.75, 0.45), emissiveIntensity: 0.55,
     roughness: 0.9, metalness: 0,
@@ -421,6 +473,7 @@ export function createVillages(scene) {
   const root = new THREE.Group();
   for (const list of groups.values()) {
     const B = new Builder();
+    B.glows = glowPos;
     for (const h of list) {
       B.setXform(h.x, h.floorY, h.z, h.rot);
       buildHouse(B, h);
@@ -430,6 +483,43 @@ export function createVillages(scene) {
     mesh.receiveShadow = true;
     root.add(mesh);
   }
+  // window glows, one in about three windows lit
+  const lit = [];
+  const seeds = [];
+  const rnd = mulberry32(99);
+  for (let i = 0; i < glowPos.length; i += 3) {
+    if (rnd() < 0.4) continue;
+    lit.push(glowPos[i], glowPos[i + 1], glowPos[i + 2]);
+    seeds.push(rnd());
+  }
+  const gg = new THREE.BufferGeometry();
+  gg.setAttribute('position', new THREE.Float32BufferAttribute(lit, 3));
+  gg.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+  const glowMat = new THREE.ShaderMaterial({
+    vertexShader: GLOW_VS,
+    fragmentShader: GLOW_FS,
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { pxScale: { value: 800 }, night: { value: 0 } }]),
+    fog: true,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const glows = new THREE.Points(gg, glowMat);
+  glows.frustumCulled = false;
+  glows.renderOrder = 3;
+  glows.visible = false;
+  glows.onBeforeRender = (renderer, sc, camera) => {
+    const h = renderer.getDrawingBufferSize(_size).y;
+    glowMat.uniforms.pxScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+  };
+  root.add(glows);
   scene.add(root);
+  // 0 = day, 1 = full night (timeofday.js)
+  root.setNight = (n) => {
+    mat.emissiveIntensity = 0.55 + n * 5.5;
+    glowMat.uniforms.night.value = n;
+    glows.visible = n > 0.02;
+  };
   return root;
 }
+const _size = new THREE.Vector2();
