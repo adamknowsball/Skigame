@@ -13,6 +13,7 @@ npm run build    # static build in dist/
 - PC: A/D or ←/→ carve, W/↑ tuck, S/↓ brake, Space jump, R respawn
 - Touch: drag left/right anywhere to carve (a stick appears under your thumb), on-screen buttons for Tuck, Brake and Jump, pause and restart in the top-right corner
 - Esc / P or the corner button pauses; the game also pauses when you leave the tab
+- L (or the *Time* button on the start screen / pause menu) changes the time of day
 - Free ride: stop at a lift's bottom station and press E (or the blue lift button) to ride up. On a chairlift Space / Jump drops you off; T or the summit button skips to the top
 
 ## Graphics quality
@@ -26,12 +27,23 @@ for the next visit. The start screen's *Graphics* button switches between Auto a
 On phones with 90-120 Hz screens the game draws at 60 fps to save battery and heat.
 Add `?fps` to the URL to see frame rate, tier and resolution scale; `?quality=low|medium|high` forces a tier.
 
+## Time of day
+
+`src/timeofday.js` drives the light from one clock: Sunrise, Day, Sunset, Dusk, Night, or a running Day cycle
+(saved for the next visit; `?time=sunset` etc. picks one from the URL). The sun follows a real winter path
+(rises south-east, peaks at 25 degrees, sets south-west); at night the moon takes over as the shadow-casting light.
+Everything else comes from a table keyed on sun elevation: sun/moon colour and strength, sky scattering, a
+warm horizon tint, twilight glow, stars and moon in the sky shader, haze colour (tinted when you look into the
+sun), environment map (re-baked when the sun moves), snow glints, powder colour, the distant range's light and
+baked shadows, lit village windows with glow sprites, exposure, bloom and the colour grade.
+
 ## Layout
 
 | File | What it does |
 | --- | --- |
 | `src/main.js` | Wires everything up, owns the main loop (`frame(dt)`), exposes `window.game` |
-| `src/renderer.js` | Renderer, lights, sky |
+| `src/renderer.js` | Renderer, lights, sky (with night layer), environment map |
+| `src/timeofday.js` | Time-of-day presets and day cycle: sun/moon path and per-elevation lighting table |
 | `src/quality.js` | Quality tiers, device guess, adaptive quality controller, 60 fps frame limiter |
 | `src/controls.js` | The single `controls` object (`steer`, `tuck`, `brake`, `consumeJump()`), keyboard + touch input |
 | `src/terrain.js` | Height function, run path, kickers, chunk streaming, trees, tree collisions |

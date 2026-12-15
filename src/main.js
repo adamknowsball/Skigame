@@ -27,6 +27,7 @@ import { Riders, autopilot } from './npcs.js';
 import { FreeRide, CHALLENGE_BY_ID, TOKENS, SPOTS } from './freeride.js';
 import { FreeRideView } from './freerideview.js';
 import { FreeRideUI } from './freerideui.js';
+import { TimeOfDay } from './timeofday.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -51,6 +52,15 @@ const trails = new SnowTrails(renderer, scene, skier, quality);
 const powder = new PowderSpray(scene, skier, quality);
 const contact = createContactShadow(scene, renderer, skier, trails);
 adaptive.onChange(() => powder.setQuality(quality));
+// time of day: sun/moon, sky, haze, snow, glow (start screen and pause buttons, L key)
+const tod = new TimeOfDay({ renderer, scene, sky, lights, backdrop, post, powder, snowUniforms, villages });
+const timeBtns = [document.getElementById('time'), document.getElementById('time-pause')].filter(Boolean);
+const timeLabel = () => { for (const b of timeBtns) b.textContent = `Time: ${tod.label}`; };
+timeLabel();
+for (const b of timeBtns) b.addEventListener('click', () => { tod.next(); timeLabel(); });
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyL' && !e.repeat) { tod.next(); timeLabel(); hud.flash(tod.label, 1.2); }
+});
 const audio = new SkiAudio(skier, { terrain });
 audio.addMuteButton(document.getElementById('sound'));
 audio.addMuteButton(document.getElementById('sound-pause'));
@@ -71,7 +81,7 @@ skier.on('crash', ({ reason }) => {
 });
 
 // Exposed for other systems (snow trails, audio, debugging).
-export const game = { THREE, heightAt, RUNS, world, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post, audio, lifts, villages };
+export const game = { THREE, heightAt, RUNS, world, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post, audio, lifts, villages, tod };
 window.game = game;
 
 // Runs: start gate, gates, finish, timer, score. Free ride is the whole open mountain.
@@ -370,6 +380,7 @@ export function frame(dt) {
   powder.update(dt, chase.camera, renderer);
   backdrop.follow(chase.camera);
   sky.follow(chase.camera, dt);
+  tod.update(dt, chase.camera);
   hud.update(dt, skier);
   if (playing) map.updateMini(dt);
   contact.update();

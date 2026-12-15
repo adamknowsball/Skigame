@@ -18,22 +18,25 @@ const POST_TIERS = {
 };
 
 // Final pass: tone mapping and sRGB (as OutputPass) plus a soft vignette and a
-// slight cool tint in the shadows / warm tint in the highlights.
+// cool tint in the shadows / warm tint in the highlights (both set per time of day).
 function patchOutput(pass) {
   const m = pass.material;
   m.uniforms.vignette = { value: 0.22 };
   m.uniforms.aspect = { value: 1 };
+  m.uniforms.gradeLo = { value: new THREE.Vector3(0.97, 0.99, 1.04) };
+  m.uniforms.gradeHi = { value: new THREE.Vector3(1.02, 1.0, 0.97) };
+  m.uniforms.saturation = { value: 1.12 };
   m.fragmentShader = m.fragmentShader
-    .replace('uniform sampler2D tDiffuse;', 'uniform sampler2D tDiffuse;\nuniform float vignette;\nuniform float aspect;')
+    .replace('uniform sampler2D tDiffuse;', 'uniform sampler2D tDiffuse;\nuniform float vignette;\nuniform float aspect;\nuniform vec3 gradeLo;\nuniform vec3 gradeHi;\nuniform float saturation;')
     .replace('gl_FragColor = texture2D( tDiffuse, vUv );', /* glsl */ `
       gl_FragColor = texture2D( tDiffuse, vUv );
       vec2 vq = (vUv - 0.5) * vec2(aspect, 1.0);
       gl_FragColor.rgb *= 1.0 - vignette * smoothstep(0.25, 1.05, dot(vq, vq) * 1.6);
       float lum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
       float hi = smoothstep(0.15, 1.5, lum);
-      gl_FragColor.rgb *= mix(vec3(0.97, 0.99, 1.04), vec3(1.02, 1.0, 0.97), hi);
+      gl_FragColor.rgb *= mix(gradeLo, gradeHi, hi);
       // AgX is a little flat: win back some saturation (it runs before tone mapping)
-      gl_FragColor.rgb = max(mix(vec3(lum), gl_FragColor.rgb, 1.12), 0.0);
+      gl_FragColor.rgb = max(mix(vec3(lum), gl_FragColor.rgb, saturation), 0.0);
     `);
   m.needsUpdate = true;
 }
@@ -69,6 +72,19 @@ export class PostFX {
     this.bloom = bloom;
     this.composer = composer;
     this.setSize();
+    if (this.grade) this.setGrade(this.grade);
+  }
+
+  // colour grade and glow for the time of day (timeofday.js)
+  setGrade(p) {
+    this.grade = p;
+    if (!this.composer) return;
+    const u = this.output.uniforms;
+    u.gradeLo.value.set(...p.gradeLo);
+    u.gradeHi.value.set(...p.gradeHi);
+    u.saturation.value = p.sat;
+    u.vignette.value = p.vignette;
+    this.bloom.strength = this.cfg.bloom * p.bloom;
   }
 
   setQuality(quality) {
