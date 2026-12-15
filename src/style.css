@@ -44,3 +44,11 @@ body:not(.freeride) #t-summit { display: none; }
 #paused button { font: inherit; font-weight: 700; font-size: 20px; padding: 12px 36px; border: none; border-radius: 14px; background: #fff; color: #17324f; cursor: pointer; }
 #paused.hidden, #fps.hidden { display: none; }
 #fps { position: fixed; left: 12px; bottom: max(12px, env(safe-area-inset-bottom)); background: rgba(10,25,45,0.55); color: #fff; font: 12px ui-monospace, monospace; padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: pre; }
+
+/* lifts: prompt at a bottom station / while riding, and the ride button */
+#lift-prompt { position: fixed; left: 50%; bottom: max(110px, calc(env(safe-area-inset-bottom) + 100px)); transform: translateX(-50%); background: rgba(10,25,45,0.6); color: #fff; padding: 9px 18px; border-radius: 999px; font-weight: 700; font-size: 16px; pointer-events: none; white-space: nowrap; }
+#lift-prompt.hidden { display: none; }
+body:not(.playing) #lift-prompt { display: none; }
+body:not(.can-ride) #t-lift { display: none; }
+#corner #t-lift { background: rgba(31,95,214,0.85); }
+body.is-touch.riding #t-tuck, body.is-touch.riding #t-brake { visibility: hidden; }

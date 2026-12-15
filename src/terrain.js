@@ -3,6 +3,7 @@ import { mulberry32 } from './noise.js';
 import { groundHeight, featureHeight, featureProfile, featuresIn, runAt, TREELINE, SUMMIT_PAD, WORLD_EDGE } from './world.js';
 import { buildRockGeometries, createRockMaterialSafe } from './rocks.js';
 import { createSnowMaterial } from './snow.js';
+import { structureClear, structureHit } from './places.js';
 import { buildTreeGeometry, createTreeMaterial } from './trees.js';
 
 // The world shape (mountain, runs, jump features) lives in world.js.
@@ -290,6 +291,7 @@ export class Terrain {
       // treeline: thins out over 300 m
       if (r < TREELINE + r0 * 300) continue;
       if (r > WORLD_EDGE + 300) continue;
+      if (!structureClear(x, z)) continue; // lift corridors and villages
       if (_ra.run) {
         const run = _ra.run;
         const clear = run.forest ? 3 + r1 * 4 : 6 + r1 * 16;
@@ -321,6 +323,7 @@ export class Terrain {
       runAt(x, z, _ra);
       const r = _ra.r;
       if (r < SUMMIT_PAD + 25) continue;
+      if (!structureClear(x, z, -6)) continue;
       const slope = slopeAt(x, z);
       let want = 0;
       let size = 0.6 + b * 1.4;
@@ -346,6 +349,8 @@ export class Terrain {
   // Returns the first tree or rock within radius r of (x, z) that reaches height y, or null.
   // (Rocks have rock: true.) Also kept in this.lastHit for crash messages.
   treeHit(x, y, z, r = 0.4) {
+    const st = structureHit(x, y, z, r);
+    if (st) return (this.lastHit = st);
     const S = CHUNK_SIZE;
     const cx = Math.floor(x / S);
     const cz = Math.floor(z / S);
