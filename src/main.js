@@ -19,6 +19,7 @@ import { Race } from './race.js';
 import { RaceUI } from './raceui.js';
 import { PostFX } from './postfx.js';
 import { createContactShadow } from './contact.js';
+import { SkiAudio } from './audio.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -41,6 +42,9 @@ const trails = new SnowTrails(renderer, scene, skier, quality);
 const powder = new PowderSpray(scene, skier, quality);
 const contact = createContactShadow(scene, renderer, skier, trails);
 adaptive.onChange(() => powder.setQuality(quality));
+const audio = new SkiAudio(skier, { terrain });
+audio.addMuteButton(document.getElementById('sound'));
+audio.addMuteButton(document.getElementById('sound-pause'));
 
 skier.reset();
 terrain.update(skier.position.x, skier.position.z, Infinity);
@@ -58,7 +62,7 @@ skier.on('crash', ({ reason }) => {
 });
 
 // Exposed for other systems (snow trails, audio, debugging).
-export const game = { THREE, heightAt, RUNS, world, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post };
+export const game = { THREE, heightAt, RUNS, world, scene, renderer, camera: chase.camera, terrain, skier, controls, quality, lights, adaptive, trails, powder, snowUniforms, sky, post, audio };
 window.game = game;
 
 // Runs: start gate, gates, finish, timer, score. Free ride is the whole open mountain.
@@ -159,6 +163,8 @@ function setPaused(p) {
   if (!playing) return;
   game.paused = p;
   pausedEl.classList.toggle('hidden', !p);
+  audio.setActive(!p);
+  if (p) audio.update(0);
 }
 document.getElementById('resume').addEventListener('click', () => setPaused(false));
 document.getElementById('quit').addEventListener('click', showMenu);
@@ -198,6 +204,8 @@ export function frame(dt) {
   sky.follow(chase.camera, dt);
   hud.update(dt, skier);
   contact.update();
+  audio.setActive(playing && !game.paused);
+  audio.update(dt);
   post.render(dt);
 }
 game.frame = frame;

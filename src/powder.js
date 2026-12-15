@@ -15,7 +15,12 @@ attribute float aKind;
 uniform float pxScale;
 varying float vAlpha;
 varying float vKind;
+varying vec3 vRot; // cos, sin of the sprite's spin; atlas tile
 void main() {
+  // every particle gets its own puff shape and spin from its slot in the buffer
+  float seed = fract(sin(float(gl_VertexID) * 12.9898) * 43758.5453);
+  float ang = seed * 6.2831;
+  vRot = vec3(cos(ang), sin(ang), floor(fract(seed * 7.13) * 4.0));
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_PointSize = min(aSize * pxScale / max(-mv.z, 0.1), 256.0);
   // Sprites are flat discs: pull each one towards the camera by its radius so
@@ -35,13 +40,21 @@ const FS = /* glsl */ `
 uniform vec3 sunView;
 uniform vec3 litColor;
 uniform vec3 shadeColor;
+uniform sampler2D puffTex;
 varying float vAlpha;
 varying float vKind;
+varying vec3 vRot;
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   c.y = -c.y;
   float r2 = dot(c, c);
   if (r2 > 1.0) discard;
+  // puffs: a wispy cloud shape from the atlas instead of a round disc
+  // grains: the same shapes with a hard edge read as broken clumps of snow
+  vec2 q = mat2(vRot.x, vRot.y, -vRot.y, vRot.x) * c * 0.5 + 0.5;
+  vec2 tile = vec2(mod(vRot.z, 2.0), floor(vRot.z * 0.5)) * 0.5;
+  float dens = texture2D(puffTex, tile + clamp(q, 0.02, 0.98) * 0.5).r;
+  if (dens < 0.01) discard;
   // shade as a little sphere lit by the sun
   vec3 n = vec3(c, sqrt(1.0 - r2));
   float lit = clamp(dot(n, sunView) * 0.6 + 0.55, 0.0, 1.0);
@@ -49,9 +62,56 @@ void main() {
   // backlit powder glows: fine snow scatters sunlight forwards, towards the camera
   float fwd = pow(max(-sunView.z, 0.0), 3.0) * (vKind > 0.5 ? 1.1 : 0.6);
   col += litColor * fwd;
-  float soft = vKind > 0.5 ? pow(1.0 - r2, 2.0) : smoothstep(1.0, 0.1, r2);
-  gl_FragColor = vec4(col, vAlpha * soft);
+  // thin edges of a cloud catch more light than its core
+  col = mix(col, litColor * (1.0 + fwd), (1.0 - dens) * 0.25 * vKind);
+  float soft = vKind > 0.5 ? dens * 1.6 : smoothstep(0.08, 0.3, dens);
+  gl_FragColor = vec4(col, min(vAlpha * soft, 1.0));
 }`;
+
+// Four wispy powder-cloud shapes in a 2x2 atlas: lumpy value-noise blobs that
+// fade out towards the edge of the sprite, so overlapping puffs read as one
+// irregular cloud instead of a stack of round discs.
+function makePuffAtlas(size = 128) {
+  const half = size / 2;
+  const data = new Uint8Array(size * size * 4);
+  let a = 0x51f15e;
+  const rnd = () => { a = (a * 1664525 + 1013904223) >>> 0; return a / 4294967296; };
+  const P = 4;
+  for (let t = 0; t < 4; t++) {
+    const grids = [P, P * 2, P * 4].map((g) => Array.from({ length: g * g }, rnd));
+    const noise = (u, v, g, grid) => {
+      const x = u * g, y = v * g;
+      const ix = Math.floor(x), iy = Math.floor(y);
+      let fx = x - ix, fy = y - iy;
+      fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+      const at = (i, j) => grid[((j % g) + g) % g * g + (((i % g) + g) % g)];
+      return (at(ix, iy) * (1 - fx) + at(ix + 1, iy) * fx) * (1 - fy) + (at(ix, iy + 1) * (1 - fx) + at(ix + 1, iy + 1) * fx) * fy;
+    };
+    const ox = (t % 2) * half, oy = Math.floor(t / 2) * half;
+    for (let y = 0; y < half; y++) {
+      for (let x = 0; x < half; x++) {
+        const u = x / half, v = y / half;
+        const dx = u * 2 - 1, dy = v * 2 - 1;
+        const r = Math.hypot(dx, dy);
+        const big = noise(u, v, P, grids[0]);
+        const fine = noise(u, v, P * 2, grids[1]) * 0.6 + noise(u, v, P * 4, grids[2]) * 0.4;
+        // lumpy edge: the low-frequency noise pushes the rim in and out a lot,
+        // the finer octaves tear the inside into wisps
+        const edge = 0.35 + 0.65 * big;
+        const fall = Math.min(1, Math.max(0, (edge - r) / (0.25 + 0.35 * edge)));
+        const d = Math.min(1, fall * fall * (3 - 2 * fall) * (0.25 + 1.0 * fine * fine * 1.6));
+        const i = ((oy + y) * size + ox + x) * 4;
+        data[i] = data[i + 1] = data[i + 2] = Math.round(d * 255);
+        data[i + 3] = 255;
+      }
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 const SNOW_MAX_TIER = { tier: 'high' };
 const _l = new THREE.Vector3();
@@ -98,6 +158,7 @@ export class PowderSpray {
         sunView: { value: new THREE.Vector3(0, 1, 0) },
         litColor: { value: new THREE.Color(1.0, 0.99, 0.97) },
         shadeColor: { value: new THREE.Color(0.68, 0.76, 0.88) },
+        puffTex: { value: makePuffAtlas() },
       },
       transparent: true,
       depthWrite: false,
@@ -152,7 +213,7 @@ export class PowderSpray {
       const sp = (1.5 + Math.random() * 4) * (0.5 + k);
       this.emit(p.x + Math.cos(a) * 0.3, p.y + 0.05, p.z + Math.sin(a) * 0.3,
         v.x * 0.45 + Math.cos(a) * sp, 1.5 + Math.random() * 3.5 * (0.4 + k), v.z * 0.45 + Math.sin(a) * sp,
-        0.8 + Math.random() * 0.7, 0.05 + Math.random() * 0.06, 0.1, 0.95, 1.6, 0);
+        0.8 + Math.random() * 0.7, 0.04 + Math.random() * 0.05, 0.08, 0.95, 1.6, 0);
     }
     const puffs = Math.round((10 + 30 * k) * this.rate);
     for (let i = 0; i < puffs; i++) {
@@ -189,7 +250,7 @@ export class PowderSpray {
           .addScaledVector(s.up, 1.5 + Math.random() * (2.5 + 3 * edge));
         this.emit(src.x - s.heading.x * back, src.y + 0.04, src.z - s.heading.z * back,
           _v.x + (Math.random() - 0.5), _v.y, _v.z + (Math.random() - 0.5),
-          0.6 + Math.random() * 0.7, 0.07 + Math.random() * 0.12, 0.2, 0.95, 1.4, 0);
+          0.6 + Math.random() * 0.7, 0.05 + Math.random() * 0.08, 0.12, 0.95, 1.4, 0);
       }
       // bow wave: the shins and ski tips plough through the powder and throw a
       // constant fan of snow up and out to both sides, even running straight
@@ -205,7 +266,7 @@ export class PowderSpray {
           .addScaledVector(s.up, 1.4 + Math.random() * 2.2 + s.speed * 0.04);
         this.emit(src.x + s.heading.x * fwd + _right.x * side * 0.12, src.y + 0.12, src.z + s.heading.z * fwd + _right.z * side * 0.12,
           _v.x + (Math.random() - 0.5) * 0.6, _v.y, _v.z + (Math.random() - 0.5) * 0.6,
-          0.5 + Math.random() * 0.5, 0.07 + Math.random() * 0.1, 0.2, 0.9, 1.8, 0);
+          0.5 + Math.random() * 0.5, 0.05 + Math.random() * 0.07, 0.12, 0.9, 1.8, 0);
         // some of it breaks up into a fine cloud
         if (Math.random() < 0.15) {
           this.emit(src.x, src.y + 0.25, src.z, v.x * 0.5 + _right.x * side, 0.5 + Math.random(), v.z * 0.5 + _right.z * side,

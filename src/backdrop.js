@@ -42,16 +42,63 @@ varying vec3 vN;
 varying vec3 vCol;
 varying vec2 vShade;
 varying vec3 vWorld;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+
 void main() {
   vec3 n = normalize(vN);
   vec3 toCam = cameraPosition - vWorld;
   float dist = length(toCam);
   vec3 V = toCam / dist;
-  float dotNL = max(dot(n, sunDir), 0.0);
-  vec3 sky = mix(groundColor, skyColor, n.y * 0.5 + 0.5) * vShade.y;
-  vec3 col = vCol * (sunColor * dotNL * vShade.x + sky);
+
+  // ---- per-pixel rock and snow ----
+  // The mesh is coarse (20-40 m between vertices), so the baked colour alone
+  // gives soft grey blobs. Here steep faces break up into rock ribs and snow
+  // filled gullies running down the fall line, with layered strata on the
+  // cliffs, the way real alpine faces read from a distance.
+  // triplanar on the two vertical planes, stretched so features run down the fall line
+  vec2 w2 = n.xz * n.xz; w2 /= max(w2.x + w2.y, 1e-4);
+  vec2 contour = normalize(vec2(-n.z, n.x) + 1e-4);
+  float steep = 1.0 - n.y;                      // 0 flat .. 1 vertical
+  // gullies: long streaks down the fall line
+  float gully = (vnoise(vec2(vWorld.z * 0.05, vWorld.y * 0.007)) * 0.65 + vnoise(vec2(vWorld.z * 0.15, vWorld.y * 0.022 + 7.0)) * 0.35) * w2.x
+              + (vnoise(vec2(vWorld.x * 0.05, vWorld.y * 0.007)) * 0.65 + vnoise(vec2(vWorld.x * 0.15, vWorld.y * 0.022 + 7.0)) * 0.35) * w2.y;
+  // patchy wind crust and small outcrops on gentler ground
+  float patchN = vnoise(vWorld.xz * 0.018) * 0.6 + vnoise(vWorld.xz * 0.07 + 3.0) * 0.4;
+  float rockAmt = smoothstep(0.17, 0.27, steep + (gully - 0.5) * 0.85 + (patchN - 0.5) * 0.2);
+  float strata = (vnoise(vec2(vWorld.z * 0.006, vWorld.y * 0.045)) * 0.6 + vnoise(vec2(vWorld.z * 0.03, vWorld.y * 0.14)) * 0.5) * w2.x
+               + (vnoise(vec2(vWorld.x * 0.006, vWorld.y * 0.045)) * 0.6 + vnoise(vec2(vWorld.x * 0.03, vWorld.y * 0.14)) * 0.5) * w2.y;
+  vec3 rockCol = mix(vec3(0.05, 0.047, 0.045), vec3(0.2, 0.18, 0.16), strata);
+  rockCol *= 0.8 + 0.4 * gully;
+  vec3 snowCol = vec3(0.9, 0.93, 0.97) * (0.93 + 0.07 * patchN);
+  // the baked colour still decides where the big snowfields are
+  float bakedSnow = smoothstep(0.35, 0.8, vCol.g);
+  rockAmt = max(rockAmt, (1.0 - bakedSnow) * smoothstep(0.25, 0.75, gully * 0.6 + patchN * 0.6));
+  vec3 albedo = mix(rockCol, snowCol, 1.0 - rockAmt);
+#ifdef CHEAP
+  albedo = vCol; rockAmt = 1.0 - bakedSnow;
+#endif
+  // rock faces read slightly rougher in the light: tilt the normal across the ribs
+  vec3 nd = normalize(n + vec3(contour.x, 0.0, contour.y) * (gully - 0.5) * 1.2 * rockAmt);
+#ifdef CHEAP
+  nd = n;
+#endif
+
+  float dotNL = max(dot(nd, sunDir), 0.0);
+  // snow in shade is lit by the blue sky; snow in sun is much brighter (about 4:1)
+  vec3 sky = mix(groundColor, skyColor, nd.y * 0.5 + 0.5) * vShade.y;
+  vec3 col = albedo * (sunColor * dotNL * vShade.x + sky);
   // snow facing the sun gets a soft sheen
-  col += sunColor * 0.06 * pow(max(dot(reflect(-sunDir, n), V), 0.0), 12.0) * vShade.x * step(0.5, vCol.g);
+  col += sunColor * 0.07 * pow(max(dot(reflect(-sunDir, nd), V), 0.0), 10.0) * vShade.x * (1.0 - rockAmt);
   // aerial perspective: distant faces fade into the haze, which brightens towards the sun
   float glow = pow(max(dot(-V, sunDir), 0.0), 6.0);
   vec3 haze = hazeColor * (1.0 + 0.5 * glow);
@@ -179,13 +226,14 @@ export function createBackdrop(scene, quality = {}) {
     fragmentShader: FS,
     vertexColors: true,
     fog: false,
+    defines: low ? { CHEAP: 1 } : {},
     uniforms: {
       sunDir: { value: SUN_DIR.clone() },
-      sunColor: { value: new THREE.Color(1.0, 0.9, 0.76).multiplyScalar(1.15) },
-      skyColor: { value: new THREE.Color(0.58, 0.68, 0.9) },
-      groundColor: { value: new THREE.Color(0.45, 0.48, 0.52) },
+      sunColor: { value: new THREE.Color(1.0, 0.9, 0.76).multiplyScalar(1.55) },
+      skyColor: { value: new THREE.Color(0.36, 0.45, 0.66) },
+      groundColor: { value: new THREE.Color(0.32, 0.34, 0.38) },
       hazeColor: { value: HAZE_COLOR.clone() },
-      hazeDensity: { value: 0.00045 },
+      hazeDensity: { value: 0.00034 },
     },
   });
   const mesh = new THREE.Mesh(g, mat);
