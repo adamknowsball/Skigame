@@ -52,6 +52,12 @@ export const LOOKS = {
   red: { label: 'Red', jacket: 0xd9472b, jacketDeep: 0xa8321f, yoke: 0x2a3039, stripe: 0xf1ede4, zip: 0x15181c, pants: 0x202b3b, pantsPatch: 0x161d29, accent: 0xf1ede4 },
   ice: { label: 'Ice', jacket: 0xe9eef2, jacketDeep: 0xc9d3db, yoke: 0x3fb7c4, stripe: 0x3fb7c4, zip: 0x22262c, pants: 0x2c3a46, pantsPatch: 0x1f2a33, accent: 0x3fb7c4 },
   olive: { label: 'Olive', jacket: 0x59613f, jacketDeep: 0x464d31, yoke: 0x2f3324, stripe: 0xd9c9a3, zip: 0x1b1d16, pants: 0xb9a57e, pantsPatch: 0x9c8a66, accent: 0xff9a3c },
+  // unlocked by playing free ride (freeride.js UNLOCKS); the riders on the mountain wear them too
+  sunset: { label: 'Sunset', jacket: 0xf08a24, jacketDeep: 0xc96a12, yoke: 0x5a2a6e, stripe: 0xffd35c, zip: 0x2a1530, pants: 0x3b2148, pantsPatch: 0x2c1836, accent: 0xffd35c },
+  retro: { label: 'Retro', jacket: 0x22b3a6, jacketDeep: 0x1a8c82, yoke: 0xf2447a, stripe: 0xf7e463, zip: 0x1d1f24, pants: 0x2b2f6b, pantsPatch: 0x212452, accent: 0xf2447a },
+  camo: { label: 'Snow Camo', jacket: 0xd8dcd6, jacketDeep: 0xa9b0a8, yoke: 0x6f7a6c, stripe: 0x4c5549, zip: 0x22261f, pants: 0x8e978a, pantsPatch: 0x6c7468, accent: 0xff6a1a },
+  neon: { label: 'Neon', jacket: 0xc6f22c, jacketDeep: 0x9dc21c, yoke: 0x15171b, stripe: 0x15171b, zip: 0xff3b6b, pants: 0x15171b, pantsPatch: 0x0e0f12, accent: 0xff3b6b },
+  gold: { label: 'Gold', jacket: 0x1b1c1f, jacketDeep: 0x131416, yoke: 0xd9a520, stripe: 0xf2c94c, zip: 0xf2c94c, pants: 0x1a1b1e, pantsPatch: 0x111214, accent: 0xf2c94c },
 };
 
 const _c = new THREE.Color();

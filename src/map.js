@@ -1,6 +1,7 @@
 import { groundHeight, runAt, runFrame, runStart, summitSpawn, RUNS, FEATURES, TREELINE, WORLD_EDGE, SUMMIT_PAD } from './world.js';
 import { LIFTS, VILLAGES, HOUSES, loadingSpot, structureHit } from './places.js';
 import { createNoise2D, fbm } from './noise.js';
+import { CHALLENGES, SPOTS, TOKENS } from './spots.js';
 
 const noiseForest = createNoise2D(6061);
 
@@ -79,9 +80,18 @@ function buildPlaces() {
   }
   for (const v of VILLAGES) {
     if (v.id === 'valley' || v.id.startsWith('base-')) continue; // listed with their lift
+    if (v.secret) continue; // found by riding there (freeride.js)
     const [x, z] = clearSpot(v.x, v.z, v.houses);
     // face away from the village centre, across the slope
     places.push({ id: `village-${v.id}`, kind: 'village', name: v.name, sub: v.id === 'hut' ? 'Mountain hut' : 'Hamlet', x: v.x, z: v.z, spawn: { x, z, yaw: acrossYaw(x, z, x - v.x || 1, z - v.z), still: true } });
+  }
+  // free ride challenges (ride to their start) and secret spots (once found)
+  for (const c of CHALLENGES) {
+    places.push({ id: `ch-${c.id}`, kind: 'challenge', def: c, name: c.name, sub: `${c.info.label} · ${c.runRef.name}`, x: c.x, z: c.z, spawn: c.spawn });
+  }
+  for (const sp of SPOTS) {
+    if (sp.edge || VILLAGES.some((v) => v.id === sp.id && !v.secret)) continue; // hamlets and the hut are on the map already
+    places.push({ id: `spot-${sp.id}`, kind: 'spot', spot: sp, name: sp.name, sub: 'Secret spot', x: sp.x, z: sp.z, spawn: { x: sp.x, z: sp.z, yaw: acrossYaw(sp.x, sp.z, 1, 0), still: true } });
   }
   return places;
 }
@@ -363,6 +373,7 @@ export class MountainMap {
     ctx.translate(-skier.position.x, -skier.position.z);
     this._drawWorld(ctx, pxPerM, { houses: true, features: true, gates: this._gates(), cull: { x: skier.position.x, z: skier.position.z, r: radiusM * 1.5 } });
     ctx.restore();
+    if (this.opts.race.mode === 'free') this._miniExtras(ctx, W, pxPerM, dpr);
     // skier arrow (always pointing up) and a north marker on the rim
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     this._arrow(ctx, W / 2, W / 2, 0, 7 * dpr);
@@ -379,6 +390,67 @@ export class MountainMap {
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 2 * dpr;
     ctx.beginPath(); ctx.arc(W / 2, W / 2, W / 2 - dpr, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // free ride on the minimap: challenge icons, and tokens once you're close
+  _miniExtras(ctx, W, pxPerM, dpr) {
+    const fr = this.opts.freeride;
+    if (!fr) return;
+    const p = this.opts.skier.position;
+    const c = Math.cos(-this.heading), s = Math.sin(-this.heading);
+    const R = W / 2 - 4 * dpr;
+    const toMini = (x, z) => {
+      const dx = (x - p.x) * pxPerM, dz = (z - p.z) * pxPerM;
+      return [W / 2 + dx * c - dz * s, W / 2 + dx * s + dz * c];
+    };
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(W / 2, W / 2, R, 0, Math.PI * 2);
+    ctx.clip();
+    for (const t of TOKENS) {
+      if (fr.got.has(t.id)) continue;
+      const d = Math.hypot(t.x - p.x, t.z - p.z);
+      if (d > 160) continue;
+      const [x, y] = toMini(t.x, t.z);
+      ctx.fillStyle = '#f2c94c';
+      ctx.strokeStyle = 'rgba(80,50,0,0.8)';
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath(); ctx.arc(x, y, 3.2 * dpr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    // other riders
+    for (const r of fr.riders?.list || []) {
+      const rp = r.position;
+      const [x, y] = toMini(rp.x, rp.z);
+      if (Math.hypot(x - W / 2, y - W / 2) > R) continue;
+      ctx.fillStyle = r.race ? '#ff3b6b' : '#17324f';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath(); ctx.arc(x, y, 3 * dpr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    const active = fr.active?.def;
+    for (const d of CHALLENGES) {
+      if (active && active !== d) continue;
+      const [x, y] = toMini(d.x, d.z);
+      if (Math.hypot(x - W / 2, y - W / 2) > R) continue;
+      this._icon(ctx, x, y, d, 6.5 * dpr, fr.medal(d.id));
+    }
+    ctx.restore();
+  }
+
+  // round challenge icon, ringed in its best medal's colour
+  _icon(ctx, x, y, def, r, medal, on = false) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = def.info.color;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.5, r * (on ? 0.4 : 0.28));
+    ctx.strokeStyle = on ? '#ffb020' : medal == null ? '#fff' : ['#f2b705', '#c4ccd4', '#cd7f32'][medal];
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = `800 ${Math.round(r * 1.15)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(def.info.icon, x, y + r * 0.06);
   }
 
   _arrow(ctx, x, y, angle, s) {
@@ -545,10 +617,33 @@ export class MountainMap {
 
   _drawPlaces(ctx) {
     const sel = this.selected;
+    const fr = this.opts.freeride;
+    const zoomed = this.view.scale > this.minScale * 1.6;
     for (const p of this.places) {
       const [x, y] = this.toScreen(p.x, p.z);
       const on = p === sel;
       const r = on ? 12 : 9;
+      if (p.kind === 'challenge') {
+        this._icon(ctx, x, y, p.def, on ? 12 : 9.5, fr?.medal(p.def.id) ?? null, on);
+        if (on || zoomed) this._label(ctx, p.name, x, y + r + 10, { size: on ? 13 : 11, weight: 700 });
+        continue;
+      }
+      if (p.kind === 'spot') {
+        const found = fr?.found.has(p.spot.id);
+        ctx.beginPath();
+        ctx.arc(x, y, r * 0.8, 0, Math.PI * 2);
+        ctx.fillStyle = found ? '#1f8fd6' : 'rgba(23,50,79,0.45)';
+        ctx.strokeStyle = on ? '#ffb020' : '#fff';
+        ctx.lineWidth = on ? 3.5 : 2;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fff';
+        ctx.font = `900 ${on ? 12 : 10}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(found ? '⌖' : '?', x, y + 0.5);
+        if (found && (on || zoomed)) this._label(ctx, p.name, x, y + r + 10, { size: on ? 13 : 11, weight: 700, color: '#1f5fd6' });
+        continue;
+      }
       ctx.beginPath();
       if (p.kind === 'summit') {
         ctx.moveTo(x, y - r * 1.2); ctx.lineTo(x + r, y + r * 0.7); ctx.lineTo(x - r, y + r * 0.7); ctx.closePath();
@@ -595,15 +690,26 @@ export class MountainMap {
     const p = this.selected;
     if (!p) {
       this.infoName.textContent = this.opts.isTouch ? 'Tap a place to ride from there' : 'Click a place to ride from there';
-      this.infoSub.textContent = 'Summit · runs · lift stations · villages';
+      this.infoSub.textContent = 'Summit · runs · lift stations · villages · challenges';
+      this.goBtn.classList.add('hidden');
+      return;
+    }
+    if (p.kind === 'spot' && !this.opts.freeride?.found.has(p.spot.id)) {
+      this.infoName.textContent = 'Secret spot';
+      this.infoSub.textContent = `${p.spot.hint}. Ride there to find it.`;
       this.goBtn.classList.add('hidden');
       return;
     }
     this.infoName.textContent = p.name;
     this.infoSub.textContent = p.sub || (p.kind === 'summit' ? 'Top of the mountain' : '');
+    if (p.kind === 'challenge') {
+      const fr = this.opts.freeride;
+      const m = fr?.medal(p.def.id);
+      this.infoSub.textContent = `${p.sub} · ${m == null ? p.def.blurb : `${'★'.repeat(3 - m)}${'☆'.repeat(m)}`}`;
+    }
     this.goBtn.classList.remove('hidden');
     this.goBtn.disabled = !this.canTravel;
-    this.goBtn.textContent = this.canTravel ? 'Ride from here' : 'Free ride only';
+    this.goBtn.textContent = this.canTravel ? (p.kind === 'challenge' ? 'Ride to the start' : 'Ride from here') : 'Free ride only';
   }
 
   travel() {

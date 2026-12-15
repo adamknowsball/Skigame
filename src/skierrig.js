@@ -85,12 +85,16 @@ const JOINTS = [
 ];
 
 export class SkierRig {
-  constructor(skier) {
+  // opts.look: fixed outfit that is not saved (other riders on the mountain)
+  constructor(skier, opts = {}) {
     this.skier = skier;
     this.root = skier.root;
     this.cloth = createClothMaterial();
-    let saved = 'black';
-    try { saved = localStorage.getItem(LOOK_KEY) || 'black'; } catch { /* private mode */ }
+    this.persist = !opts.look;
+    // lookAllowed(name): outfits that are still locked are skipped by nextLook
+    this.lookAllowed = () => true;
+    let saved = opts.look || 'black';
+    if (this.persist) try { saved = localStorage.getItem(LOOK_KEY) || 'black'; } catch { /* private mode */ }
     this.look = LOOKS[saved] ? saved : 'black';
     this.m = buildSkierModel(this.root, this.look, this.cloth).meshes;
     this._prevVel = new THREE.Vector3();
@@ -121,14 +125,19 @@ export class SkierRig {
     }
     this.look = name;
     this.m = buildSkierModel(this.root, name, this.cloth).meshes;
-    try { localStorage.setItem(LOOK_KEY, name); } catch { /* private mode */ }
+    if (this.persist) try { localStorage.setItem(LOOK_KEY, name); } catch { /* private mode */ }
     if (this.ragdoll) this.applyRagdoll(); else this.applyPose();
     return name;
   }
 
   nextLook() {
     const names = Object.keys(LOOKS);
-    return this.setLook(names[(names.indexOf(this.look) + 1) % names.length]);
+    let i = names.indexOf(this.look);
+    for (let n = 0; n < names.length; n++) {
+      i = (i + 1) % names.length;
+      if (names[i] === 'black' || this.lookAllowed(names[i])) break;
+    }
+    return this.setLook(names[i]);
   }
 
   // Airflow over the clothes: relative wind from moving + lag from accelerating + a breeze.
