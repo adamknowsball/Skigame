@@ -22,6 +22,7 @@ import { createContactShadow } from './contact.js';
 import { SkiAudio } from './audio.js';
 import { Lifts } from './lifts.js';
 import { createVillages } from './village.js';
+import { MountainMap } from './map.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -180,6 +181,39 @@ function freeRideTick(dt) {
   if (edge && !atEdge) hud.flash(`Edge of the map. ${hint}`, 2.5);
   atEdge = edge;
 }
+// Map: minimap in the HUD, full trail map on N / the map button / a tap on the
+// minimap. The game waits while the full map is open. In free ride (or from the
+// start screen) pick a place on it to ride from there.
+const map = new MountainMap({
+  skier, race, lifts, isTouch: controls.isTouch,
+  onTravel: (p) => {
+    if (!playing) freeRide();
+    lifts.cancel(skier);
+    skier.home = p.spawn;
+    skier.reset();
+    if (p.spawn.still) skier.velocity.set(0, 0, 0); // lift stations and villages: standing still
+    chase.snap();
+    hud.flash(p.name, 1.8);
+  },
+  onOpenChange: (open) => {
+    audio.setActive(!open && playing && !game.paused);
+    if (open) audio.update(0);
+  },
+});
+game.map = map;
+function toggleMap() {
+  if (game.paused) return;
+  map.toggle();
+}
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyN') { toggleMap(); e.preventDefault(); }
+  // Esc closes the map instead of pausing
+  else if (map.open && (e.code === 'Escape' || e.code === 'KeyP')) { map.toggle(false); e.stopImmediatePropagation(); }
+}, true);
+document.getElementById('t-map')?.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); toggleMap(); });
+document.getElementById('open-map')?.addEventListener('click', () => map.toggle(true));
+
 const raceUI = new RaceUI(race, {
   onPlay: (i) => { enterPlay(); race.startCourse(i); chase.snap(); },
   onFree: freeRide,
@@ -251,6 +285,7 @@ export function frame(dt) {
   backdrop.follow(chase.camera);
   sky.follow(chase.camera, dt);
   hud.update(dt, skier);
+  if (playing) map.updateMini(dt);
   contact.update();
   audio.setActive(playing && !game.paused);
   audio.update(dt);
@@ -271,6 +306,8 @@ renderer.setAnimationLoop((t) => {
   if (!limiter.shouldDraw(t)) return;
   timer.update(t);
   const dt = timer.getDelta();
+  map.bake(controls.isTouch ? 2 : 3);
+  if (map.open) { map.render(); lastDraw = 0; return; }
   if (game.paused) { lastDraw = 0; return; }
   if (lastDraw) adaptive.sample((t - lastDraw) / 1000);
   lastDraw = t;
