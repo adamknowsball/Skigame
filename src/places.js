@@ -243,6 +243,16 @@ const HAMLET_NAMES = ['Larch Hollow', 'Fir Hamlet', 'Stonefield', 'Cedar Hamlet'
   // mountain hut beside the top of the gondola
   const [hx, hz] = [g.x0 + g.tx * (g.L + 34) + g.nx * 26, g.z0 + g.tz * (g.L + 34) + g.nz * 26];
   placeVillage(hx, hz, 25, ['hut'], 300, 'Summit Hut', 'hut');
+  // secret spots (freeride.js): a lone cabin off-piste between the Big Bowl
+  // and the Rock Canyon, and a hunting lodge low down between the Jump Line and Pine Woods. Not on the
+  // travel list; you have to find them.
+  const secret = (th, r, list, seed, name, id) => {
+    const n = VILLAGES.length;
+    placeVillage(Math.cos(th) * r, Math.sin(th) * r, 30, list, seed, name, id);
+    if (VILLAGES.length > n) VILLAGES[n].secret = true;
+  };
+  secret(-Math.PI / 2 - 0.62, 1480, ['cabin'], 401, "Hermit's Cabin", 'hermit');
+  secret(0.55, 2900, ['cabin', 'barn'], 402, 'Hunting Lodge', 'lodge');
 })();
 
 // ---- clearings and collisions ----

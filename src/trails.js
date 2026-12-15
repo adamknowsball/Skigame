@@ -175,6 +175,41 @@ export class SnowTrails {
     this.patchJ = NaN;
   }
 
+  // Other riders (npcs.js) cut tracks too: skis and a shallower trench.
+  addRider(skier) {
+    (this.riders ||= []).push({ skier, L: { p: new Float32Array(4), n: 0 }, R: { p: new Float32Array(4), n: 0 }, C: { p: new Float32Array(4), n: 0 } });
+    skier.on('respawn', () => this._liftRider(skier));
+    skier.on('jump', () => this._liftRider(skier));
+  }
+
+  removeRider(skier) {
+    if (this.riders) this.riders = this.riders.filter((r) => r.skier !== skier);
+  }
+
+  _liftRider(skier) {
+    const r = this.riders?.find((x) => x.skier === skier);
+    if (r) r.L.n = r.R.n = r.C.n = 0;
+  }
+
+  stampRiders() {
+    if (!this.riders) return;
+    const cx = this.center.x, cz = this.center.y, lim = this.size * 0.45;
+    for (const r of this.riders) {
+      const s = r.skier;
+      const p = s.position;
+      if (!s.root.visible || !s.onSnow || s.crashed || Math.abs(p.x - cx) > lim || Math.abs(p.z - cz) > lim) {
+        r.L.n = r.R.n = r.C.n = 0;
+        continue;
+      }
+      s.skiPoints(_l, _r);
+      const halfW = 0.1 + s.skid * 0.5;
+      const groove = 0.75 * (1 - 0.4 * s.skid);
+      this.curveStamp(r.L, _l.x, _l.z, halfW, groove, 0.85, 0.6 + 0.4 * s.skid);
+      this.curveStamp(r.R, _r.x, _r.z, halfW, groove, 0.85, 0.6 + 0.4 * s.skid);
+      this.curveStamp(r.C, (_l.x + _r.x) / 2, (_l.z + _r.z) / 2, 0.32 + halfW * 0.5, 0.45, 1, 0.45);
+    }
+  }
+
   lift() {
     this.prevL = this.prevR = null;
     this.pathL.n = this.pathR.n = this.pathC.n = 0;
@@ -328,6 +363,7 @@ export class SnowTrails {
       }
     }
 
+    this.stampRiders();
     if (this.stampCount) {
       this.stampPos.needsUpdate = true;
       this.stampSeg.needsUpdate = true;

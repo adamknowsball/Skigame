@@ -177,6 +177,34 @@ export class SkiAudio {
     if (this.ctx) this.out.gain.setTargetAtTime(this.muted ? 0 : 1, this.ctx.currentTime, 0.05);
   }
 
+  // Short UI chimes for free ride: 'token', 'spot', 'medal', 'start', 'fail'.
+  chime(kind) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const notes = {
+      token: [[1318.5, 0], [1975.5, 0.07]],
+      spot: [[659.3, 0], [880, 0.12], [1318.5, 0.24]],
+      medal: [[784, 0], [987.8, 0.1], [1174.7, 0.2], [1568, 0.32]],
+      start: [[880, 0], [880, 0.18]],
+      fail: [[392, 0], [311.1, 0.16]],
+    }[kind] || [[880, 0]];
+    const t0 = ctx.currentTime + 0.01;
+    for (const [f, dt] of notes) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = kind === 'fail' ? 'triangle' : 'sine';
+      o.frequency.value = f;
+      const t = t0 + dt;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'token' ? 0.35 : 0.6));
+      o.connect(g);
+      g.connect(this.out);
+      o.start(t);
+      o.stop(t + 0.7);
+    }
+  }
+
   // menus and pause: fade the mountain out; riding: fade it in
   setActive(on) { this.active = on; }
 

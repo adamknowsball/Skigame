@@ -34,7 +34,8 @@ const _q = new THREE.Quaternion();
 const _x = new THREE.Vector3();
 
 export class Skier {
-  constructor(scene) {
+  // opts.look: a fixed outfit (other riders); the player's is saved
+  constructor(scene, opts = {}) {
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
     this.heading = new THREE.Vector3(0, 0, -1);
@@ -69,7 +70,7 @@ export class Skier {
     this._visUp = new THREE.Vector3(0, 1, 0);
 
     this.root = new THREE.Group();
-    this.rig = new SkierRig(this);
+    this.rig = new SkierRig(this, opts);
     scene.add(this.root);
   }
 

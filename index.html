@@ -18,6 +18,16 @@
   <canvas id="minimap" title="Map (N)" aria-label="Open the map"></canvas>
   <div id="msg"></div>
   <div id="lift-prompt" class="hidden"></div>
+  <div id="fr-chip" title="Journal (J)" aria-label="Open the journal"></div>
+  <div id="ch-hud">
+    <div id="ch-title"></div>
+    <div id="ch-value"></div>
+    <div id="ch-sub"></div>
+    <div class="ch-track"><div id="ch-bar"></div></div>
+  </div>
+  <div id="ch-prompt" class="hidden"></div>
+  <div id="ch-result" class="hidden"></div>
+  <div id="fr-toasts"></div>
   <div id="start">
     <h1>Powder Line</h1>
     <p class="tagline">Pick a run. Make the gates, beat the clock, land tricks for points.</p>
@@ -28,8 +38,10 @@
       <button id="look" class="small">Outfit: Black</button>
       <button id="sound" class="small">Sound: On</button>
       <button id="open-map" class="small">Map</button>
+      <button id="open-journal" class="small">Challenges</button>
     </div>
-    <p class="pc help">A / D or ← / → carve · W tuck · S brake · Space jump · spin in the air with A / D · C camera · R restart run · E ride a lift at its bottom station · T back to the summit (free ride) · N map · Esc pause · M sound</p>
+    <p class="pc help">A / D or ← / → carve · W tuck · S brake · Space jump · spin in the air with A / D · C camera · R restart run · E ride a lift at its bottom station · T back to the summit (free ride) · N map · J journal · Esc pause · M sound</p>
+    <p class="help fr-help">Free ride: ride through the arches on the mountain for challenges, hunt for gold tokens and secret spots, race the locals, unlock outfits.</p>
     <p class="touch help">Drag left / right to carve · buttons to tuck, brake and jump · 🗺 or tap the minimap for the trail map</p>
     <p class="touch portrait-hint">Turn your phone sideways for the best view</p>
   </div>
@@ -58,6 +70,7 @@
   <div id="paused" class="hidden">
     <h2>Paused</h2>
     <button id="resume">Resume</button>
+    <button id="journal-pause" class="ghost">Journal</button>
     <button id="sound-pause" class="ghost">Sound: On</button>
     <button id="quit" class="ghost">Back to runs</button>
   </div>
@@ -90,6 +103,12 @@
     <div id="map-info">
       <div><div id="map-info-name"></div><div id="map-info-sub"></div></div>
       <button id="map-go" class="hidden">Ride from here</button>
+    </div>
+  </div>
+  <div id="journal" class="hidden">
+    <div class="j-card">
+      <div class="j-head"><h2>Journal</h2><button id="j-close" aria-label="Close the journal">&#x2715;</button></div>
+      <div id="j-body"></div>
     </div>
   </div>
   <div id="fps" class="hidden"></div>

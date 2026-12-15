@@ -23,6 +23,10 @@ import { SkiAudio } from './audio.js';
 import { Lifts } from './lifts.js';
 import { createVillages } from './village.js';
 import { MountainMap } from './map.js';
+import { Riders, autopilot } from './npcs.js';
+import { FreeRide, CHALLENGE_BY_ID, TOKENS, SPOTS } from './freeride.js';
+import { FreeRideView } from './freerideview.js';
+import { FreeRideUI } from './freerideui.js';
 
 const canvas = document.getElementById('game');
 const quality = detectQuality();
@@ -73,6 +77,29 @@ window.game = game;
 // Runs: start gate, gates, finish, timer, score. Free ride is the whole open mountain.
 const courseView = new CourseView(scene);
 const race = new Race({ skier, terrain, view: courseView });
+
+// Free ride activities: challenges you ride into, tokens, secret spots, other
+// riders on the mountain (fewer on slow phones), outfits to unlock.
+const riders = new Riders(scene, terrain, { count: quality.tier === 'low' ? 2 : quality.tier === 'medium' ? 4 : 6, trails });
+const freeride = new FreeRide({ skier, race, view: new CourseView(scene), riders });
+const frView = new FreeRideView(scene, freeride);
+skier.rig.lookAllowed = (name) => freeride.lookAllowed(name);
+if (!freeride.lookAllowed(skier.rig.look)) skier.rig.setLook('black');
+game.riders = riders;
+game.autopilot = autopilot;
+game.spots = { TOKENS, SPOTS };
+game.goToChallenge = (id) => goToChallenge(CHALLENGE_BY_ID[id]);
+game.freeride = freeride;
+freeride.on('token', () => { audio.chime('token'); haptic(20); });
+freeride.on('spot', () => audio.chime('spot'));
+freeride.on('start', () => audio.chime('start'));
+freeride.on('fail', ({ reason }) => { if (reason !== 'Cancelled') audio.chime('fail'); });
+let retry = null; // the challenge R / restart goes back to, for a while after a result
+freeride.on('result', ({ def, medal }) => {
+  audio.chime(medal != null ? 'medal' : 'fail');
+  if (def.kind !== 'speed') retry = { def, until: performance.now() + 9000 };
+});
+freeride.on('start', () => { retry = null; });
 let playing = false;
 const startEl = document.getElementById('start');
 function enterPlay() {
@@ -87,6 +114,8 @@ function enterPlay() {
 }
 function showMenu() {
   lifts.cancel(skier);
+  freeride.cancel(true);
+  frUI.toggle(false);
   playing = false;
   game.paused = false;
   pausedEl.classList.add('hidden');
@@ -99,7 +128,7 @@ game.race = race;
 const freeRide = () => { enterPlay(); race.freeRide(); chase.snap(); hud.flash('Pick a side and drop in', 2.4); };
 document.body.classList.toggle('freeride', false);
 race.on('free', () => document.body.classList.add('freeride'));
-race.on('start', () => { lifts.cancel(skier); document.body.classList.remove('freeride'); });
+race.on('start', () => { lifts.cancel(skier); freeride.cancel(true); document.body.classList.remove('freeride'); });
 race.on('menu', () => document.body.classList.remove('freeride'));
 
 // Free ride: back to the summit (T or the mountain button), run names as you
@@ -107,6 +136,7 @@ race.on('menu', () => document.body.classList.remove('freeride'));
 function toSummit() {
   if (!playing || race.mode !== 'free') return;
   if (lifts.riding) { lifts.skip(skier); chase.snap(); hud.flash('Top of the lift', 1.4); return; }
+  freeride.cancel();
   skier.home = summitSpawn();
   skier.reset();
   chase.snap();
@@ -122,6 +152,7 @@ let promptText = '';
 function boardLift() {
   if (!playing || game.paused || race.mode !== 'free' || lifts.riding || !nearLift || skier.crashed) return;
   if (lifts.board(skier, nearLift)) {
+    freeride.cancel();
     chase.snap();
     controls.consumeJump();
     hud.flash(nearLift.name, 1.6);
@@ -186,9 +217,11 @@ function freeRideTick(dt) {
 // start screen) pick a place on it to ride from there.
 const map = new MountainMap({
   skier, race, lifts, isTouch: controls.isTouch,
+  freeride,
   onTravel: (p) => {
     if (!playing) freeRide();
     lifts.cancel(skier);
+    freeride.cancel(true);
     skier.home = p.spawn;
     skier.reset();
     if (p.spawn.still) skier.velocity.set(0, 0, 0); // lift stations and villages: standing still
@@ -203,8 +236,44 @@ const map = new MountainMap({
 game.map = map;
 function toggleMap() {
   if (game.paused) return;
+  frUI.toggle(false);
   map.toggle();
 }
+
+// Journal: J, the progress chip under the minimap, the start screen or pause.
+// The game waits while it's open. Go rides to a challenge's start.
+function goToChallenge(def) {
+  if (!playing) freeRide();
+  if (race.mode !== 'free') return;
+  lifts.cancel(skier);
+  freeride.cancel(true);
+  skier.home = def.spawn;
+  skier.reset();
+  chase.snap();
+  hud.flash(def.name, 1.8);
+}
+const frUI = new FreeRideUI(freeride, skier, {
+  isTouch: controls.isTouch,
+  canTravel: () => race.mode === 'free' || race.mode === 'menu',
+  onGo: goToChallenge,
+  onLook: (name) => { skier.rig.setLook(name); lookLabel(); },
+  onOpenChange: (open) => {
+    audio.setActive(!open && playing && !game.paused);
+    if (open) audio.update(0);
+  },
+});
+freeride.on('unlock', () => lookLabel());
+function toggleJournal() {
+  if (game.paused || map.open) return;
+  frUI.toggle();
+}
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyJ') { toggleJournal(); e.preventDefault(); }
+  else if (frUI.open && (e.code === 'Escape' || e.code === 'KeyP')) { frUI.toggle(false); e.stopImmediatePropagation(); }
+}, true);
+document.getElementById('open-journal')?.addEventListener('click', () => frUI.toggle(true));
+document.getElementById('journal-pause')?.addEventListener('click', () => { setPaused(false); frUI.toggle(true); });
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'KeyN') { toggleMap(); e.preventDefault(); }
@@ -263,6 +332,19 @@ const timer = new THREE.Timer();
 timer.connect(document);
 export function frame(dt) {
   if (playing && race.course && controls.consumeRestart() && race.mode !== 'finished') { race.restart(); chase.snap(); }
+  // free ride: R / restart goes back to the start of the challenge you're on (or just did)
+  if (playing && race.mode === 'free' && !lifts.riding) {
+    if (retry && performance.now() > retry.until) retry = null;
+    if ((freeride.active || retry) && controls.consumeRestart()) {
+      const def = freeride.active?.def || retry.def;
+      retry = null;
+      freeride.cancel(true);
+      skier.home = def.spawn;
+      skier.reset();
+      chase.snap();
+      hud.flash(def.name, 1.4);
+    }
+  }
   if (!playing) controls.consumeRestart();
   // cars move first, so a rider sits on their car's position for this frame
   lifts.update(dt, chase.camera.position);
@@ -277,7 +359,11 @@ export function frame(dt) {
   raceUI.update();
   trails.update(dt);
   terrain.update(skier.position.x, skier.position.z, quality.chunkBuildsPerFrame, skier.velocity.x, skier.velocity.z);
-  if (playing && race.mode === 'free' && !lifts.riding) freeRideTick(dt);
+  const free = playing && race.mode === 'free';
+  if (free && !lifts.riding) { freeRideTick(dt); freeride.update(dt); }
+  riders.update(dt, skier.position, chase.camera.position, free);
+  frView.update(dt, free || race.mode === 'menu', skier.position);
+  frUI.update(free);
   lights.follow(skier.position, skier.velocity);
   snowUniforms.sunDir.value.copy(lights.sun.position).sub(lights.sun.target.position).normalize();
   chase.update(dt, skier);
@@ -308,6 +394,7 @@ renderer.setAnimationLoop((t) => {
   const dt = timer.getDelta();
   map.bake(controls.isTouch ? 2 : 3);
   if (map.open) { map.render(); lastDraw = 0; return; }
+  if (frUI.open) { lastDraw = 0; return; }
   if (game.paused) { lastDraw = 0; return; }
   if (lastDraw) adaptive.sample((t - lastDraw) / 1000);
   lastDraw = t;
